@@ -1,4 +1,8 @@
 name: Sales Plaud Sync
+run-name: ${{ inputs.slot && format('plaud {0}', inputs.slot) || 'Sales Plaud Sync' }}
+permissions:
+  actions: read
+  contents: read
 
 on:
   # 営業の Plaud 録音の要約を各自の Plaud（公式MCP）から取り、統合ポータルの「確認待ちの録音」（/sales/recordings）に入れる。
@@ -7,23 +11,50 @@ on:
   # 暗号鍵なし・管理画面の取込スイッチ切・実行中のときはサーバ側が skipped で200を返す（成功で記録）。
   # 応答は件数だけ（人名・メール・題名・本文を含まない）なのでログに出してよい。
   # 2026-12-14 社長の確認を取って登録（毎朝1回）。2026-12-16 社長の確認を取って30分ごとに変更。
-  # 止め方: このファイルの schedule を外す、または /sales/admin/plaud で取込を切にする。
+  # 追加のペア起動は SALES_PLAUD_DRIVER=mac の時だけ許可。変数を外すと元の定時・手動だけに戻る。
   schedule:
     - cron: "17,47 23 * * *" # JST 08:17・08:47
     - cron: "17,47 0-12 * * *" # JST 09:17〜21:47
     - cron: "17 13 * * *" # JST 22:17
   workflow_dispatch:
-
-# 同一ワークフローの連続起動では古い実行をキャンセルし多重実行を防ぐ。
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+    inputs:
+      slot:
+        description: 'JST YYYYMMDD-HHMM for paired dispatch only. Leave blank for manual runs.'
+        required: false
+        type: string
 
 jobs:
   sync:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.slot == '') ||
+       (github.event_name == 'schedule' && vars.SALES_PLAUD_DRIVER != 'mac') ||
+       (vars.SALES_PLAUD_DRIVER == 'mac' && github.run_attempt == 1))
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        if: vars.SALES_PLAUD_DRIVER == 'mac' && (github.event_name == 'schedule' || inputs.slot != '')
+        with:
+          persist-credentials: false
+      - name: Check paired dispatch
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAUD_DRIVER: ${{ vars.SALES_PLAUD_DRIVER }}
+          PLAUD_SLOT: ${{ inputs.slot }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$PLAUD_SLOT" ]] ||
+             [[ "$GITHUB_EVENT_NAME" == schedule && "$PLAUD_DRIVER" != mac ]]; then
+            echo "call=true" >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/plaud_pair.py guard >> "$GITHUB_OUTPUT"
+          fi
       - name: Call sales Plaud sync endpoint
+        if: steps.guard.outputs.call == 'true'
         run: |
           HTTP_STATUS=$(curl -s -o /tmp/plaud_sync_body -w "%{http_code}" --max-time 120 \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
