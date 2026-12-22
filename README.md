@@ -35,6 +35,7 @@ gh secret set CRON_SECRET --repo esco-duct/devlop-cron
 | estimate-intake-sync | `7 21 * * *`（JST 06:07） | `/api/estimate/intake/sync` |
 | teams-news-sync | `21 13 * * 1-5`（平日 JST 22:21） | `/api/admin/notifications/teams-sync` |
 | crm-sync | `31 21 * * *`（JST 06:31） | `/api/crm/sync` |
+| crm-alerts | 手動のみ（2026-12-22 に定期実行を停止。後継は sales-alerts） | `/api/crm/alerts/run` |
 | nippo-submission-status | `57 12 * * 1-5`（平日 JST 21:57） | `/api/nippo/cron/submission-status` |
 | hyoka-reminders | `15 0 * * *`（毎日 JST 09:15） | `/api/hyoka/reminders`（`?dryRun=1` で疎通確認可） |
 | access-log-prune | `20 18 * * *`（毎日 JST 03:20） | `/api/admin/usage/prune`（POST・閲覧ログ90日削除） |
