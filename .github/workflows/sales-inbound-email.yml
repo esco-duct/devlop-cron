@@ -56,7 +56,7 @@ jobs:
             def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
             def d: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$") then . else null end;
             {
-              ok: (.ok | n), fetched: (.fetched | n), logged: (.logged | n), unmatched: (.unmatched | n), legacyHeld: (.legacyHeld | n), recovered: (.recovered | n), errors: (.errors | n), scanTruncated: (.scanTruncated | n), skipped: (.skipped | c),
+              ok: (.ok | n), fetched: (.fetched | n), logged: (.logged | n), unmatched: (.unmatched | n), legacyHeld: (.legacyHeld | n), recovered: (.recovered | n), errors: (.errors | n), scanTruncated: (.scanTruncated | n), skipped: (.skipped | c), reason: (.reason | c),
               lastReceivedAt: (.lastReceivedAt | d)
             } | with_entries(select(.value != null))
           ' /tmp/out.json 2>/dev/null || echo "(応答の件数を読み取れませんでした)"

@@ -39,7 +39,7 @@ jobs:
             def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
             def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
             {
-              ok: (.ok | n), users: (.users | n), fetched: (.fetched | n), logged: (.logged | n), unmatched: (.unmatched | n), duplicate: (.duplicate | n), excluded: (.excluded | n), errors: (.errors | n), cursorsReset: (.cursorsReset | n), skipped: (.skipped | c)
+              ok: (.ok | n), users: (.users | n), fetched: (.fetched | n), logged: (.logged | n), unmatched: (.unmatched | n), duplicate: (.duplicate | n), excluded: (.excluded | n), errors: (.errors | n), truncated: (.truncated | n), cursorsReset: (.cursorsReset | n), skipped: (.skipped | c), reason: (.reason | c)
             } | with_entries(select(.value != null))
           ' /tmp/out.json 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           [ "${code}" = "200" ] || { echo "!! sales mail-capture failed (HTTP ${code})"; exit 1; }

@@ -18,6 +18,10 @@ import unittest
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
 # Made-up values only. Every string in a fake response is one of these.
 CANARIES = ["見本 太郎", "sample.taro@example.invalid", "Sample Taro (架空建設)", "SELECT * FROM sample"]
+# One plain word, like a romanized name or an id. Only the fixed state fields below may print such a value.
+WORD = "TaroSample"
+STATE_FIELDS = {"skipped", "reason", "stopped", "mode", "stale", "stuck", "failed", "failedKinds", "failedRuleKeys", "id",
+                "nextPageToken"}  # opaque token needed to resume a manual Sansan run
 SECRET = "TEST_BEARER_SECRET_DO_NOT_LOG"
 # Scripts that already validate or select fields themselves (own tests or fixed enum/number fields),
 # or that do not call a portal job endpoint.
@@ -81,14 +85,15 @@ class PublicLogSummaryTest(unittest.TestCase):
         return result, result.stdout + result.stderr
 
     def assert_clean(self, output):
-        for canary in CANARIES + [SECRET, "@"]:
+        for canary in CANARIES + [WORD, SECRET, "@"]:
             self.assertNotIn(canary, output)
 
     def test_no_workflow_prints_a_response_file(self):
         for path in sorted(WORKFLOWS.glob("*.yml")):
             with self.subTest(workflow=path.name):
                 source = path.read_text(encoding="utf-8")
-                self.assertNotRegex(source, r"(?m)^\s*(?:cat|head|tail|less|tee)\b[^\n]*/tmp/")
+                self.assertNotRegex(source, r"\b(?:cat|head|tail|less|tee|sed|awk|base64)\b[^\n]*(?:/tmp/|BODY_FILE)")
+                self.assertNotRegex(source, r"\bjq(?: -\w+)* '?\.'? ")
                 self.assertNotIn("upload-artifact", source)
                 self.assertNotIn("GITHUB_STEP_SUMMARY", source)
                 for call in re.findall(r"curl (?:[^\n]*\\\n)*[^\n]*", source):
@@ -99,21 +104,23 @@ class PublicLogSummaryTest(unittest.TestCase):
         cases = []
         for name in targets():
             keys = object_keys(portal_script(name))
-            leaf = {k: CANARIES[i % len(CANARIES)] for i, k in enumerate(keys)}
-            nested = {k: dict(leaf) for k in keys}
+            leaf = {k: CANARIES[i % len(CANARIES)] if k in STATE_FIELDS else WORD for i, k in enumerate(keys)}
+            prose = {k: CANARIES[i % len(CANARIES)] for i, k in enumerate(keys)}
+            nested = {k: dict(prose if k in STATE_FIELDS else leaf) for k in keys}
             lists = {k: [dict(leaf), *CANARIES] for k in keys}
             deep = {k: {j: [dict(leaf), *CANARIES] for j in keys} for k in keys}
             bodies = [json.dumps(b, ensure_ascii=False) for b in
-                      (leaf, nested, lists, deep, {c: 1 for c in CANARIES}, CANARIES)]
+                      (leaf, prose, nested, lists, deep, {c: 1 for c in CANARIES}, CANARIES)]
             bodies += ["<html>" + CANARIES[0] + "</html>", CANARIES[1], '{"error":"' + CANARIES[0], ""]
-            for status in ("200", "500"):
-                cases += [(name, body, status) for body in bodies]
+            cases += [(name, body, "200") for body in bodies]
+            for status in ("401", "404", "500", "502", "503"):
+                cases += [(name, body, status) for body in (bodies[0], bodies[3], bodies[-4])]
         with ThreadPoolExecutor(8) as pool:
             results = list(pool.map(lambda case: self.run_script(*case), cases))
         for (name, body, status), (result, output) in zip(cases, results):
             with self.subTest(workflow=name, status=status, body=body[:40]):
                 self.assert_clean(output)
-                if status == "500":
+                if status != "200":
                     self.assertNotEqual(result.returncode, 0, "failure notice depends on this")
 
     def test_success_still_succeeds_and_prints_a_summary(self):
@@ -125,6 +132,44 @@ class PublicLogSummaryTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, output)
                 self.assertRegex(output, r'(?m)^\{"\w+":')
                 self.assertNotIn("jq: ", output)
+
+    def test_only_reviewed_fields_are_selected(self):
+        for name in targets():
+            with self.subTest(workflow=name):
+                script = portal_script(name)
+                states = set(re.findall(r"([A-Za-z]\w*)(?:\[\])?\??(?:\[\]\?)? \| c\b", script))
+                self.assertLessEqual(states, STATE_FIELDS)
+                self.assertNotRegex(script, r"\.\w*(?:[aA]mount|[pP]rice|[nN]ame|[eE]mail(?!\.)|[mM]ailbox(?!es))\b(?! \| n)")
+                self.assertNotRegex(script, r"\.\w*(?:[aA]mount|[pP]rice)\b")
+
+    def test_workflows_with_their_own_filter_keep_their_field_list(self):
+        fixed = {
+            "crm-alerts.yml": ("jq -c '{ok, posted, preview, counts}'", 1),
+            "sales-alerts.yml": ("jq -c '{ok,kind,dryRun,planned,created,failed,approverCount,recipients,sent,noChannel}'", 3),
+            "sf-archive-import.yml": ("jq -c '{ok, partial, hasMore, elapsedMs, results: [(.results // [])[] | "
+                                      "{kind, ok, pages, fetched, upserted, caughtUp, hasMore}]}'", 1),
+        }
+        for name, (text, count) in fixed.items():
+            with self.subTest(workflow=name):
+                source = (WORKFLOWS / name).read_text(encoding="utf-8")
+                self.assertEqual((source.count(text), len(re.findall(r"jq -c '\{", source))), (count, count))
+
+    def test_failure_reasons_stay_visible(self):
+        cases = [
+            ("sales-mail-capture.yml", {"ok": True, "skipped": True, "reason": "not_configured"}, "200", "reason", "not_configured"),
+            ("erp-spot-intake.yml", {"channels": 1, "parse": {"skipped": True, "reason": "disabled"}}, "200", "parseReason", "disabled"),
+            ("erp-spot-intake.yml", {"channels": 1, "parse": {"error": True}}, "503", "parseError", True),
+            ("crm-email.yml", {"ok": False, "processed": 0, "failed": 0, "errors": 2}, "502", "errors", 2),
+            ("crm-inbound-email.yml", {"ok": False, "errors": 0, "failures": 2}, "503", "failures", 2),
+        ]
+        for name, body, status, key, expected in cases:
+            with self.subTest(workflow=name, key=key):
+                result, got = self.summary(name, body, status)
+                self.assertEqual((got[key], result.returncode != 0), (expected, status != "200"))
+
+    def test_sales_refresh_stops_when_the_next_step_is_unreadable(self):
+        result, _ = self.run_script("sales-refresh.yml", json.dumps({"ok": True, "next": {"step": "x"}}))
+        self.assertNotEqual(result.returncode, 0)
 
     def summary(self, name, body, status="200"):
         result, output = self.run_script(name, json.dumps(body, ensure_ascii=False), status)
@@ -166,8 +211,8 @@ class PublicLogSummaryTest(unittest.TestCase):
     def test_nippo_counts(self):
         row = {"userName": CANARIES[0], "formName": CANARIES[2], "channel": "teams"}
         _, got = self.summary("nippo-dispatch.yml", {"ok": True, "resultCount": 3, "results": [
-            {**row, "status": "sent"}, {**row, "status": "sent"}, {**row, "status": "failed", "reason": CANARIES[3]}]})
-        self.assertEqual(got, {"ok": True, "resultCount": 3, "sent": 2, "notSent": 1})
+            {**row, "status": "sent"}, {**row, "status": "sent"}, {**row, "status": "queued", "reason": CANARIES[3]}]})
+        self.assertEqual(got, {"ok": True, "resultCount": 3, "sent": 2, "skipped": 0, "queued": 1})
 
     def test_states_needed_for_troubleshooting_stay(self):
         _, got = self.summary("cron-watchdog.yml", {"ok": True, "checked": 40, "stale": ["crm/email"], "stuck": []})

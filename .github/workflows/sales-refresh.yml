@@ -82,6 +82,11 @@ jobs:
             cur_offset=$(jq -r '.offset | numbers' /tmp/refresh_body)
             echo "processed: step=${cur_step} offset=${cur_offset}"
 
+            # 続きがあるのに段の番号が読めないときは、完了扱いにせず止める。
+            if ! jq -e '.next == null or ((.next.step | type) == "number" and (.next.offset | type) == "number")' /tmp/refresh_body >/dev/null; then
+              echo "::error::sales/refresh の次の段を読み取れませんでした"
+              exit 1
+            fi
             next_step=$(jq -r '.next.step | numbers' /tmp/refresh_body)
             next_offset=$(jq -r '.next.offset | numbers' /tmp/refresh_body)
 

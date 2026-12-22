@@ -42,7 +42,7 @@ jobs:
             def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
             {
               companies: (.companies | n), mailboxes: (.mailboxes | n), fetched: (.fetched | n), recorded: (.recorded | n), duplicate: (.duplicate | n), excluded: (.excluded | n), classified: (.classified | n), order: (.order | n), notOrder: (.notOrder | n), unsure: (.unsure | n), pending: (.pending | n),
-              proposed: (.proposed | n), proposeFailed: (.proposeFailed | n), failed: (.failed | n), errors: (.errors | n), cursorsReset: (.cursorsReset | n), inputTokens: (.inputTokens | n), outputTokens: (.outputTokens | n), usd: (.usd | n), skipped: (.skipped | c)
+              proposed: (.proposed | n), proposeFailed: (.proposeFailed | n), failed: (.failed | n), errors: (.errors | n), truncated: (.truncated | n), cursorsReset: (.cursorsReset | n), inputTokens: (.inputTokens | n), outputTokens: (.outputTokens | n), usd: (.usd | n), skipped: (.skipped | c), reason: (.reason | c)
             } | with_entries(select(.value != null))
           ' /tmp/out.json 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           [ "${code}" = "200" ] || { echo "!! EEN order-intake failed (HTTP ${code})"; exit 1; }

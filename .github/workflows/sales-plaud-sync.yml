@@ -66,7 +66,7 @@ jobs:
             def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
             {
               ok: (.ok | n), users: (.users | n), imported: (.imported | n), aiDrafted: (.aiDrafted | n), duplicate: (.duplicate | n), superseded: (.superseded | n), waitingSummary: (.waitingSummary | n), pendingDropped: (.pendingDropped | n), skippedFiles: (.skippedFiles | n), excludedTeam: (.excludedTeam | n),
-              transcriptUnparsed: (.transcriptUnparsed | n), needsReconnect: (.needsReconnect | n), upstreamErrors: (.upstreamErrors | n), errors: (.errors | n), truncated: (.truncated | n), skipped: (.skipped | c)
+              transcriptUnparsed: (.transcriptUnparsed | n), needsReconnect: (.needsReconnect | n), upstreamErrors: (.upstreamErrors | n), errors: (.errors | n), truncated: (.truncated | n), skipped: (.skipped | c), reason: (.reason | c)
             } | with_entries(select(.value != null))
           ' /tmp/plaud_sync_body 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           if [ "$HTTP_STATUS" != "200" ]; then

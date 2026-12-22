@@ -38,7 +38,7 @@ jobs:
             def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
             {
               ok: (.ok | n), resultCount: (.resultCount | n),
-              sent: ([.results[]? | select(.status == "sent")] | n), notSent: ([.results[]? | select(.status != "sent")] | n)
+              sent: ([.results[]? | select(.status == "sent")] | n), skipped: ([.results[]? | select(.status == "skipped")] | n), queued: ([.results[]? | select(.status == "queued")] | n)
             } | with_entries(select(.value != null))
           ' /tmp/out.json 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           [ "${code}" = "200" ] || { echo "!! nippo/dispatch cron failed (HTTP ${code})"; exit 1; }
