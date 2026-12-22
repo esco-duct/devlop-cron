@@ -26,7 +26,7 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           set -euo pipefail
-          # ▼ 本番削除への切替はこの1行だけ：DRY_RUN="1" → DRY_RUN="0" に変える（ゆかさんが件数を見て OK を出してから）
+          # ▼ 本番削除への切替はこの1行だけ：DRY_RUN="1" → DRY_RUN="0" に変える（担当者が件数を見て OK を出してから）
           # 　 "1" = 件数を数えるだけ（何も消さない）／"0" = 本当に削除する
           DRY_RUN="1"
 

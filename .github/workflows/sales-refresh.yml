@@ -57,9 +57,15 @@ jobs:
 
             echo "call #${i}: ${url}"
             echo "HTTP status: $HTTP_STATUS"
-            echo "Response:"
-            cat /tmp/refresh_body || true
-            echo ""
+            # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+            jq -c '
+              def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+              def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+              {
+                ok: (.ok | n), done: (.done | n), skipped: (.skipped | n), offset: (.offset | n), step: (.step.index | n), stepId: (.step.id | c), nextStep: (.next.step | n),
+                processed: (.result.processedInBatch | n), skippedInBatch: (.result.skippedInBatch | n), totalRows: (.result.totalRows | n)
+              } | with_entries(select(.value != null))
+            ' /tmp/refresh_body 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
 
             if [ "$HTTP_STATUS" != "200" ]; then
               echo "::error::sales/refresh endpoint returned non-200 status: $HTTP_STATUS"
@@ -72,12 +78,12 @@ jobs:
               exit 1
             fi
 
-            cur_step=$(jq -r '.step // empty' /tmp/refresh_body)
-            cur_offset=$(jq -r '.offset // empty' /tmp/refresh_body)
+            cur_step=$(jq -r '.step.index | numbers' /tmp/refresh_body)
+            cur_offset=$(jq -r '.offset | numbers' /tmp/refresh_body)
             echo "processed: step=${cur_step} offset=${cur_offset}"
 
-            next_step=$(jq -r '.next.step // empty' /tmp/refresh_body)
-            next_offset=$(jq -r '.next.offset // empty' /tmp/refresh_body)
+            next_step=$(jq -r '.next.step | numbers' /tmp/refresh_body)
+            next_offset=$(jq -r '.next.offset | numbers' /tmp/refresh_body)
 
             if [ -z "$next_step" ]; then
               echo "Sales refresh completed（${i}回の呼び出しで全ステップ完了）。"

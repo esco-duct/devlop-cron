@@ -25,8 +25,14 @@ jobs:
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "https://portal.esco-duct.com/api/sales/coach-draft")
           echo "HTTP status: $HTTP_STATUS"
-          cat /tmp/coach_draft_body || true
-          echo ""
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              ok: (.ok | n), members: (.members | n), drafts: (.drafts | n), created: (.created | n), alreadyOrFull: (.alreadyOrFull | n), autoIssued: (.autoIssued | n), autoOff: (.autoOff | n), quota: (.quota | n), failed: (.failed | n), notified: (.notified | n), notifyMissing: (.notifyMissing | n), memoryUpdated: (.memoryUpdated | n), memoryFailed: (.memoryFailed | n), skipped: (.skipped | c)
+            } | with_entries(select(.value != null))
+          ' /tmp/coach_draft_body 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "Sales coach draft endpoint returned non-200: $HTTP_STATUS"
             exit 1

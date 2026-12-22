@@ -24,8 +24,14 @@ jobs:
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "https://portal.esco-duct.com/api/worklist/cron/generate")
           echo "HTTP status: $HTTP_STATUS"
-          cat /tmp/worklist_body || true
-          echo ""
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              users: (.users | n), created: (.created | n), updated: (.updated | n), revived: (.revived | n), expired: (.expired | n), rules: (.rules | n), prunedDeleted: (.pruned.deleted | n), failedRuleKeys: [.failedRuleKeys[]? | c]
+            } | with_entries(select(.value != null))
+          ' /tmp/worklist_body 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "Worklist generate endpoint returned non-200: $HTTP_STATUS"
             exit 1

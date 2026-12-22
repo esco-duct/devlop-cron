@@ -12,9 +12,17 @@ jobs:
     steps:
       - name: Call feedback digest endpoint
         run: |
-          curl -sS -f -X POST \
+          curl -sS -f -o /tmp/out.json -w "HTTP %{http_code}\n" -X POST \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "https://portal.esco-duct.com/api/feedback/digest"
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              ok: (.ok | n), sent: (.sent | n), open: (.open | n), aiCalled: (.aiCalled | n), aiFailed: (.aiFailed | n), skipped: (.skipped | c), reason: (.reason | c)
+            } | with_entries(select(.value != null))
+          ' /tmp/out.json 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
 
       - name: Notify Teams on failure
         if: failure()

@@ -26,8 +26,14 @@ jobs:
           code=$(curl -sS -o /tmp/out.json -w "%{http_code}" \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "${URL}")
           echo "HTTP ${code}"
-          head -c 1500 /tmp/out.json 2>/dev/null || true
-          echo ""
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              ok: (.ok | n), segments: (.segments | n), members: ([.results[]?.count | numbers] | add)
+            } | with_entries(select(.value != null))
+          ' /tmp/out.json 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           [ "${code}" = "200" ] || { echo "!! crm-segments failed (HTTP ${code})"; exit 1; }
           echo "Segment evaluation completed."
 

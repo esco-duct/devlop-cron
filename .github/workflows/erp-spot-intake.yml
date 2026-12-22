@@ -36,8 +36,15 @@ jobs:
           code=$(curl -sS --max-time 120 -o /tmp/out.json -w "%{http_code}" \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "${URL}")
           echo "HTTP ${code}"
-          head -c 1200 /tmp/out.json 2>/dev/null || true
-          echo ""
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              channels: (.channels | n), threads: (.threads | n), requests: (.requests | n), created: (.created | n), updated: (.updated | n), deleted: (.deleted | n), errors: (.errors | n), gaps: (.gaps | n), truncated: (.truncated | n), notStandard: (.notStandard | n), oldThreadsSkipped: (.oldThreadsSkipped | n), skipped: (.skipped | c),
+              parseSkipped: (.parse.skipped | c), parsed: (.parse.parsed | n), parseFailed: (.parse.failed | n), parseRemaining: (.parse.remaining | n), parseCapReached: (.parse.capReached | n)
+            } | with_entries(select(.value != null))
+          ' /tmp/out.json 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           [ "${code}" = "200" ] || { echo "!! EEN spot-intake failed (HTTP ${code})"; exit 1; }
           echo "EEN spot-intake completed."
 
