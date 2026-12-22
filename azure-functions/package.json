@@ -6,7 +6,7 @@
   "main": "src/functions/*.js",
   "scripts": {
     "start": "func start",
-    "test": "echo \"no unit tests (Azure Functions integration verified via Application Insights logs)\" && exit 0"
+    "test": "node --test test/salesCoachDraft.test.js"
   },
   "dependencies": {
     "@azure/functions": "^4.5.1"
