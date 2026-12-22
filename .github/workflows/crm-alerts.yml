@@ -1,17 +1,20 @@
-# CRM 自動アラート: 要対応物件（受注予定日超過/60日停滞/次の行動なし）を日次でTeamsへ通知。
+# CRM 自動アラート: 要対応物件（受注予定日超過/60日停滞/次の行動なし）をTeamsへ通知（定期実行は停止中・手動のみ）。
 # 公開リポ devlop-cron で実行（private Actions 課金を避ける）。
-# エンドポイントは CRON_SECRET(Bearer) で保護済み。GET ?preview=1 で送信せず本文確認。
+# エンドポイントは CRON_SECRET(Bearer) で保護済み。GET ?preview=1 で送信せず件数確認。
 # 前提: 本番に PR#467 デプロイ済み + TEAMS_NOTIFY_WEBHOOK_URL 設定済み。
 name: crm-alerts
 
 on:
-  schedule:
-    # 毎営業日 08:09 JST（UTC 23:09・曜日 Sun-Thu = JST Mon-Fri 朝）。
-    - cron: "9 23 * * 0-4"
+  # 定期実行は停止中（2026-12-22〜）。後継は sales-alerts.yml。
+  # 戻すときは次の3行のコメントを外し、devlop の lib/monitoring/cron.ts の crm/alerts から staleUnmonitored を外す。
+  # その前に通知の届け先を決めること（devlop の docs/sf-exit/cutover-runbook.md を参照）。
+  # schedule:
+  #   # 毎営業日 08:09 JST（UTC 23:09・曜日 Sun-Thu = JST Mon-Fri 朝）。
+  #   - cron: "9 23 * * 0-4"
   workflow_dispatch:
     inputs:
       preview:
-        description: "1 で送信せず本文をログ表示（疎通確認）"
+        description: "1 で送信せず件数だけをログ表示（疎通確認）"
         required: false
         default: ""
 
@@ -34,7 +37,8 @@ jobs:
           code=$(curl -sS -o /tmp/out.json -w "%{http_code}" \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "${URL}")
           echo "HTTP ${code}"
-          head -c 1500 /tmp/out.json 2>/dev/null || true
+          # 公開リポのログには件数と状態だけを出す（本文 text は出さない）。
+          jq -c '{ok, posted, preview, counts}' /tmp/out.json 2>/dev/null || true
           echo ""
           [ "${code}" = "200" ] || { echo "!! crm-alerts failed (HTTP ${code})"; exit 1; }
           echo "CRM alerts digest completed."
