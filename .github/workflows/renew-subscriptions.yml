@@ -25,9 +25,14 @@ jobs:
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "https://portal.esco-duct.com/api/admin/subscriptions/renew")
           echo "HTTP status: $HTTP_STATUS"
-          echo "Response:"
-          cat /tmp/renew_body || true
-          echo ""
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              renewed: (.renewed | n), skipped: (.skipped | n), failed: ([.results[]? | select(.ok == false)] | n), recreated: ([.results[]? | select(.recreated == true)] | n)
+            } | with_entries(select(.value != null))
+          ' /tmp/renew_body 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           # 更新/再作成に失敗があるとエンドポイントが 500 を返す（ポータルお知らせにも記録される）
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "Renew endpoint returned non-200 status: $HTTP_STATUS"

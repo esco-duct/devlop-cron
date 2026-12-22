@@ -26,9 +26,15 @@ jobs:
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "https://portal.esco-duct.com/api/actionplan/cron/record-reminders")
           echo "HTTP status: $HTTP_STATUS"
-          echo "Response:"
-          cat /tmp/remind_body || true
-          echo ""
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              ok: (.ok | n), sent: (.sent | n), deduped: (.deduped | n), targets: (.targets | n), skipped: (.skipped | c),
+              dmSent: (.dm.sent | n), dmFallback: (.dm.fallback | n), dmUnreached: (.dm.unreached | n), emailSent: (.email.sent | n)
+            } | with_entries(select(.value != null))
+          ' /tmp/remind_body 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "Record reminders endpoint returned non-200 status: $HTTP_STATUS"
             exit 1

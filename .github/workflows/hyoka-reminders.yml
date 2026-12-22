@@ -11,11 +11,11 @@ on:
   # open期間なし・冪等・メール未設定時の no-op はエンドポイント側(/api/hyoka/reminders)が正典。
   schedule:
     - cron: "15 0 * * *"
-  # 手動実行（dryRun=1 で対象一覧のみ返し、実送信せず疎通確認できる）
+  # 手動実行（dryRun=1 で実送信せず、件数だけを確認できる）
   workflow_dispatch:
     inputs:
       dryRun:
-        description: "1 で対象一覧のみ返し実送信しない（疎通確認）"
+        description: "1 で実送信せず件数だけ確認（疎通確認）"
         required: false
         default: ""
 
@@ -41,9 +41,19 @@ jobs:
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "${URL}")
           echo "HTTP status: $HTTP_STATUS"
-          echo "Response:"
-          cat /tmp/hyoka_body || true
-          echo ""
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              ok: (.ok | n), dryRun: (.dryRun | n), notified: (.notified | n), excluded: (.excluded | n), teams: (.teams | n), skipped: (.skipped | c),
+              activeEmployees: (.checked.activeEmployees | n), dmSent: (.dm.sent | n), dmFailed: (.dm.failed | n), emailSent: (.email.sent | n),
+              failedTeams: (.failed.teamsUndelivered | n), failedTeamsUnwired: (.failed.teamsUnwired | n), failedEmail: (.failed.email | n),
+              syncError: (.sync.error != null), syncAdded: (.sync.added | n), syncUpdated: (.sync.updated | n), syncDeactivated: (.sync.deactivated | n), syncReactivated: (.sync.reactivated | n),
+              syncManagerChanged: (.sync.managerChanged | n), syncReactivationSkipped: (.sync.reactivationSkipped | n), syncMissing: (.sync.missingFromPortal | n),
+              syncNeedsReview: (.sync.needsReview | n), syncManagerUnresolved: (.sync.managerUnresolved | n)
+            } | with_entries(select(.value != null))
+          ' /tmp/hyoka_body 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "hyoka reminders endpoint returned non-200 status: $HTTP_STATUS"
             exit 1

@@ -24,9 +24,15 @@ jobs:
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "https://portal.esco-duct.com/api/escoboard/cad-import/sync?apply=true")
           echo "HTTP status: $HTTP_STATUS"
-          echo "Response:"
-          cat /tmp/sync_body || true
-          echo ""
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              apply: (.apply | n), detailRows: (.detailRows | n), matchedRows: (.matchedRows | n), created: (.created | n), updated: (.updated | n), unchanged: (.unchanged | n), inProgress: (.inProgress | n), pruned: (.pruned | n), tasksCreated: (.tasksCreated | n),
+              skipped: (.skipped | n), warnings: (.warnings | n), unmatchedDrafters: (.unmatchedDrafters | n)
+            } | with_entries(select(.value != null))
+          ' /tmp/sync_body 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "CAD import sync returned non-200 status: $HTTP_STATUS"
             exit 1

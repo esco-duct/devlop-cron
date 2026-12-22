@@ -27,9 +27,15 @@ jobs:
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "https://portal.esco-duct.com/api/rules-ledger/cron/escalate")
           echo "HTTP status: $HTTP_STATUS"
-          echo "Response:"
-          cat /tmp/rules_ledger_body || true
-          echo ""
+          # 公開ログには件数と状態だけを出す（応答の本文やエラー文は出さない）。書き方は README を参照。
+          jq -c '
+            def n: if type == "array" then length elif type == "number" or type == "boolean" then . else null end;
+            def c: if type == "string" and test("^[A-Za-z][A-Za-z0-9_/-]{0,39}$") then . else n end;
+            {
+              ok: (.ok | n), errorCount: (.errorCount | n), generated: (.generated | n), stage1: (.stage1 | n), stage2: (.stage2 | n), stage3: (.stage3 | n), supersededMissed: (.supersededMissed | n), notificationsFailed: (.notificationsFailed | n), notificationsSkipped: (.notificationsSkipped | n),
+              portalAutoConfirmed: (.portalAutoConfirmed | n), portalUnknownSourceKey: (.portalUnknownSourceKey | n), calendarMissingAtStage1: (.calendarMissingAtStage1 | n), calendarUnavailable: (.calendarUnavailable | n)
+            } | with_entries(select(.value != null))
+          ' /tmp/rules_ledger_body 2>/dev/null || echo "(応答の件数を読み取れませんでした)"
           if [ "$HTTP_STATUS" != "200" ]; then
             echo "rules-ledger escalate endpoint returned non-200 status: $HTTP_STATUS"
             exit 1
