@@ -76,6 +76,7 @@ jobs:
       # custom format(-Fc)。--no-owner --no-acl は復元先の権限差異を避けるため
       # (docs/azure-migration-plan.md §4-2 のダンプ/リストア手順と同方針)。
       # DATABASE_URL は環境変数経由でのみ渡し、コマンドライン引数や echo には出さない。
+      # hr_ で始まる表は別に扱うため外す(読めない表が1つでもあると pg_dump 全体が失敗するため)。
       - name: pg_dump esco-devlop-db
         id: dump
         env:
@@ -89,7 +90,7 @@ jobs:
           DATE_JST=$(TZ='Asia/Tokyo' date '+%Y%m%d')
           FILENAME="esco-devlop-db-${DATE_JST}.dump"
           echo "filename=${FILENAME}" >> "$GITHUB_OUTPUT"
-          pg_dump --format=custom --no-owner --no-acl --dbname "$DATABASE_URL" -f "/tmp/${FILENAME}"
+          pg_dump --format=custom --no-owner --no-acl --exclude-table='public.hr_*' --dbname "$DATABASE_URL" -f "/tmp/${FILENAME}"
           SIZE=$(stat -c%s "/tmp/${FILENAME}")
           echo "dump size: ${SIZE} bytes"
           if [ "$SIZE" -lt 1024 ]; then
