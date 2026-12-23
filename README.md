@@ -41,7 +41,7 @@ gh secret set CRON_SECRET --repo esco-duct/devlop-cron
 | erp-notifications | `37 23 * * *`（JST 08:37） | `/api/erp/cron/notifications` |
 | erp-ai-proposals | `3 22 * * *`（JST 07:03） | `/api/erp/cron/ai-proposals` |
 | cashflow-autofill | `13 22 * * *`（JST 07:13） | `/api/cashflow/board/autofill/cron` |
-| sales-coach-draft | `27 21 * * *`（JST 06:27） | `/api/sales/coach-draft`（営業コーチの指示の下書きをAIで作り確認者へTeams通知。土日祝・AI切の日はサーバ側でskip。件数のみ出力） |
+| sales-coach-draft | `13 16 * * *`（JST 01:13） | `/api/sales/coach-draft`（営業コーチの指示の下書きをAIで作り確認者へTeams通知。土日祝・AI切の日はサーバ側でskip。件数のみ出力） |
 | sales-plaud-sync | `17,47 23 * * *`・`17,47 0-12 * * *`・`17 13 * * *`（JST 08:17〜22:17 の30分ごと・毎日） | `/api/sales/plaud-sync`（営業の Plaud 録音の要約を各自の Plaud（公式MCP）から取り /sales/recordings の確認待ちへ入れる。トークン7日切れ対策で土日も実行。暗号鍵なし・取込切・実行中はサーバ側で skipped の200。件数のみ出力） |
 | erp-sf-sync | `45 20 * * *`（JST 05:45） | `/api/erp/sf-sync` |
 | estimate-intake-sync | `7 21 * * *`（JST 06:07） | `/api/estimate/intake/sync` |
