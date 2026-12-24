@@ -177,3 +177,15 @@ test("予備（4:43）が『作成済みのみ・作成 0』の 200 を受けた
   assert.equal(h.fetchCalls.length, 1);
   assert.ok(h.logs.find((m) => m.includes("counts:")).includes('"created":0'));
 });
+
+// 1 本目の時刻が GitHub 版と同じ JST であること（GitHub 版の cron "M H * * *" と Azure 版の "0 M H * * *" が一致）。
+test("1 本目の schedule は GitHub 版 sales-coach-draft.yml の cron と同じ時刻", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const yml = fs.readFileSync(path.join(__dirname, "../../.github/workflows/sales-coach-draft.yml"), "utf8");
+  const js = fs.readFileSync(path.join(__dirname, "../src/functions/salesCoachDraft.js"), "utf8");
+  const gh = yml.match(/cron:\s*"(\d+) (\d+) \* \* \*"/);
+  const az = js.match(/app\.timer\("salesCoachDraft",\s*\{\s*schedule:\s*"0 (\d+) (\d+) \* \* \*"/);
+  assert.ok(gh && az, "cron の行が読めない");
+  assert.deepEqual([az[1], az[2]], [gh[1], gh[2]]);
+});
