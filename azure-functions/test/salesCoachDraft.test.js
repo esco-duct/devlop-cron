@@ -164,3 +164,16 @@ test("待ち時間の上限は 200 秒（App Service の 230 秒未満）", () =
   assert.equal(REQUEST_TIMEOUT_MS, 200_000);
   assert.ok(REQUEST_TIMEOUT_MS < 230_000);
 });
+
+// 予備（2 本目）の固定: 1 本目が成功した日は受け口が「作成済み」で返す（created 0・alreadyOrFull のみ）。
+// 2 本目は成功扱いで、Teams へ送らず、エラーも出さない。
+test("予備（4:43）が『作成済みのみ・作成 0』の 200 を受けたら、成功扱いで Teams 0 回・エラー 0 件", async () => {
+  const body = JSON.stringify({ ok: true, members: 3, created: 0, alreadyOrFull: 3, failed: 0 });
+  const h = harness({ fetchImpl: async () => fakeRes(200, body), attempt: 2 });
+  const r = await h.run();
+  assert.equal(r.outcome, "ok");
+  assert.equal(h.cards.length, 0);
+  assert.equal(h.errors.length, 0);
+  assert.equal(h.fetchCalls.length, 1);
+  assert.ok(h.logs.find((m) => m.includes("counts:")).includes('"created":0'));
+});

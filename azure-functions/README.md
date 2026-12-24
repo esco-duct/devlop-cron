@@ -33,18 +33,19 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 > 正典: 起動の中身は `src/lib/salesCoachDraftCore.js`、登録は `src/functions/salesCoachDraft.js`、試験は `test/salesCoachDraft.test.js`。判定（対象・時刻・1日1回・AI の上限）はポータル側 `modules/sales/server/coachDraft.ts` が正典。
 
 - 関数:
-  - `salesCoachDraft`: **毎日 JST 1:13（NCRONTAB `0 13 16 * * *`・UTC 16:13）**。失敗しても記録のみ（Teams へは送らない）。
-  - `salesCoachDraftBackup`: **毎日 JST 4:43（NCRONTAB `0 43 19 * * *`・UTC 19:43）**。予備。夜の本番反映（0〜4 時台）の再起動と 1:13 が重なった時の救い。**失敗した時だけ** Teams へ 1 回送る。
+  - `salesCoachDraft`: 毎日 1 回（1 本目）。失敗しても記録のみ（Teams へは送らない）。
+  - `salesCoachDraftBackup`: 毎日 1 回（予備・2 本目）。夜の本番反映の再起動と 1 本目が重なった時の救い。**失敗した時だけ** Teams へ 1 回送る。
+  - **時刻の正典は GitHub 版の定義のファイル（`.github/workflows/sales-coach-draft.yml`）と、関数の定義（`src/functions/salesCoachDraft.js`）。ここには写さない**（1 本目は GitHub 版と同じ JST に合わせる）。
 - 呼び先: `https://portal.esco-duct.com/api/sales/coach-draft` を `GET`・`Authorization: Bearer <CRON_SECRET>`。
-- 時刻は UTC 基準で書いている（Linux の Functions）。JST→UTC は −9 時間。時刻を変える時は UTC で書き直す。`WEBSITE_TIME_ZONE` の扱いは未確認のため、この関数の時刻は変えない前提で書く。
+- 時刻は UTC 基準で書いている（Linux の Functions）。JST→UTC は −9 時間。時刻を変える時は UTC で書き直す。Flex Consumption では `WEBSITE_TIME_ZONE` と `TZ` は使えない（Microsoft Learn「Flex Consumption plan hosting」の Considerations・2026-12-24 確認）ため、UTC 直書きが正しい。
 - 記録に出すのは HTTP の状態と件数（GitHub 版の jq と同じ項目）だけ。応答の本文・人の名前・例外の本文は出さない（試験で確かめている）。
-- **GitHub 版との関係**: `.github/workflows/sales-coach-draft.yml`（devlop-cron・JST 06:27）は**予備として残す**（削除しない）。3 つの起動は並走する。二重作成は受け口が「今日の下書きがもうある（ai の件数 > 0）」で防ぐため、2 回目以降は AI を呼ばず何も増えない（coachDraft.ts の `decideDraftSlots`）。
+- **GitHub 版との関係**: `.github/workflows/sales-coach-draft.yml`（devlop-cron）は**予備として残す**（削除しない）。3 つの起動は並走する。二重作成は受け口が「今日の下書きがもうある（ai の件数 > 0）」で防ぐため、2 回目以降は AI を呼ばず何も増えない（coachDraft.ts の `decideDraftSlots`）。
 - **待ち時間の上限 200 秒**（`REQUEST_TIMEOUT_MS`）の根拠: (1) App Service の front-end は 230 秒（Linux 240 秒）で応答が無いと切る。その前に自分で諦め、切られた時と区別するため。(2) 受け口は対象の営業を 1 人ずつ順番に処理し、1 人ごとに AI を 1 回呼ぶ。手本の 60 秒では足りず、GitHub 版の 120 秒も人数次第で足りないため。AI 1 回の実測時間は**未確認**（要測定・足りなければ数字を変える）。
-- **Teams の知らせ**: 4:43 の失敗だけ `MONITORING_TEAMS_WEBHOOK_URL`（⚙インフラ運用）へ 1 回。ただしポータル側の cron 監視も HTTP 400 以上の失敗ごとに監視チャネルへ投稿するため（`lib/monitoring/cron.ts` の `alertFailure`）、同じ失敗で 2 つの通知が出る可能性がある。1:13 の失敗でもポータル側の監視は鳴る。
+- **Teams の知らせ**: 2 本目（ログ表題 4:43）の失敗だけ `MONITORING_TEAMS_WEBHOOK_URL`（⚙インフラ運用）へ 1 回。ただしポータル側の cron 監視も HTTP 400 以上の失敗ごとに監視チャネルへ投稿するため（`lib/monitoring/cron.ts` の `alertFailure`）、同じ失敗で 2 つの通知が出る可能性がある。1 本目の失敗でもポータル側の監視は鳴る。
 
 ### 止め方（上から順に）
 1. **AI の下書きを止める（費用も止まる・最も安全）**: 管理画面 `/sales/admin/coach` の「AIの下書き」を切。受け口は何もせず 200 で返す（AI は呼ばない）。
-2. **Azure 側の起動だけ止める**: Azure Portal → Function App `esco-devlop-cron-jw` → 関数 `salesCoachDraft` / `salesCoachDraftBackup` を「無効」にする（コード変更なし・デプロイなし）。GitHub 版（06:27）は残るので、下書きは毎朝出続ける。
+2. **Azure 側の起動だけ止める**: Azure Portal → Function App `esco-devlop-cron-jw` → 関数 `salesCoachDraft` / `salesCoachDraftBackup` を「無効」にする（コード変更なし・デプロイなし）。GitHub 版は残るので、下書きは毎朝出続ける。
 3. GitHub 版も止める: `.github/workflows/sales-coach-draft.yml` の schedule を外す（別作業・社長確認後）。
 
 ### 戻し方
@@ -53,16 +54,18 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 - 1 回分の下書きを取り消す必要がある時は、ポータル側の下書き画面で出す前のものを取り消す（Azure 側では消さない）。
 
 ### 確かめ方
-- Application Insights（`esco-devlop-cron-jw-ai`）で `[1:13] HTTP status: 200` と `counts:` の行を見る。
-- 4:43 のログで `[4:43 (backup)] counts:` の `created` が 0 なら、1:13 の作成分を受け口が「作成済み」と判定した証拠（`alreadyOrFull` が増える）。
-- 4:43 で `created` が 1 以上になるのは、1:13 が失敗した人の再試行が成功した時だけ（想定どおり）。
+- Application Insights（`esco-devlop-cron-jw-ai`）で `[1:13] HTTP status: 200`（ログの表題。実際の起動時刻は上の正典）と `counts:` の行を見る。
+- 2 本目のログで `[4:43 (backup)] counts:` の `created` が 0 なら、1 本目の作成分を受け口が「作成済み」と判定した証拠（`alreadyOrFull` が増える）。
+- 2 本目で `created` が 1 以上になるのは、1 本目が失敗した人の再試行が成功した時だけ（想定どおり）。
 
-### 費用（未確認の部分を含む）
-- 単価は公式の料金ページ（https://azure.microsoft.com/pricing/details/functions/ ・英語版も同じ）で**確認できなかった**（金額欄がプレースホルダ）。料金計算ツールで確認が要る。
-- 無料枠は同ページの記載どおり「月 250,000 実行・100,000 GB-s（従量の On Demand・有料サブスクリプション）」。
-- 見込み（インスタンスのメモリは **2 GB と仮定**・未確認）: 本関数は 1 日 2 回 × 60 秒なら 240 GB-s/日 ≒ 7,200 GB-s/月、200 秒（上限まで待った場合）なら 800 GB-s/日 ≒ 24,000 GB-s/月。実行回数は 60 回/月。
-- 既存の 5 分おきの 2 関数と 15 分おきの 1 関数は 1 日 672 回（≒ 20,160 回/月）で、その GB-s は**未計測**。合算が 100,000 GB-s を超えるかは Azure の使用量画面で確かめるまで「未確認」。
-- AI の利用料は増えない（1 日 1 人 1 回の上限は従来どおり。4:43 は 1:13 が失敗した人の再試行分だけ追加になりうる・上限は 1 人 1 日 3 回）。
+### 費用（2026-12-24 確認）
+- 無料枠: **Flex Consumption の On Demand は 月 250,000 実行・100,000 GB-s（サブスクリプション単位・全関数アプリ合算）**。出典: https://azure.microsoft.com/en-us/pricing/details/functions/ （2026-12-24 確認）と Microsoft Learn「Azure Functions Flex Consumption plan hosting」「Estimating consumption-based costs」。
+- 単価: 料金ページの金額欄は「$-」（プレースホルダ）で**取れなかった**。Learn の例が置く仮の単価（$0.000026 /GB-s・$0.40 /百万実行）で概算する。実単価は料金計算ツールで要確認。
+- 構成（読取で確認）: インスタンスメモリ **2,048 MB（2 GB）**・最大 100 インスタンス・常時待機（always ready）なし＝On Demand。
+- 足す量: 1 日 2 回 = 月 60〜62 実行。1 回の上限は待ち 200 秒 → 最大 12,000〜12,400 秒 × 2 GB = **最大 24,000〜24,800 GB-s/月**（通常は 1 回 数十秒で 数千 GB-s）。
+- 無料枠を全部使い切っていた場合の最悪（全回が 200 秒の時間切れ）: 24,800 GB-s × $0.000026 ≒ $0.645 ≒ **約 103 円/月**（30 日月は 24,000 GB-s で約 100 円）。実行回数分は $0.00002 未満で無視できる。通常運用（1 回 60 秒）なら約 7,200〜7,400 GB-s ≒ 30 円前後で、無料枠に残りがあれば 0 円。
+- 既存の 5 分おき 2 関数と 15 分おき 1 関数（月 約 20,160 実行）の GB-s は**未計測**。無料枠の残りは Azure の使用量画面（メトリクス `OnDemandFunctionExecutionUnits ÷ 1,024,000` = GB-s）で確かめる。
+- AI の利用料は増えない（1 日 1 人 1 回の上限は従来どおり。2 本目は 1 本目が失敗した人の再試行分だけ追加になりうる・上限は 1 人 1 日 3 回）。
 
 ## App Settings（値はコードに書かない）
 
