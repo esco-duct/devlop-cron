@@ -67,6 +67,28 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 - 既存の 5 分おき 2 関数と 15 分おき 1 関数（月 約 20,160 実行）の GB-s は**未計測**。無料枠の残りは Azure の使用量画面（メトリクス `OnDemandFunctionExecutionUnits ÷ 1,024,000` = GB-s）で確かめる。
 - AI の利用料: 下書きの数と回数枠は従来どおり。ただし GitHub 版と同時に走った日は AI の実費が 2 回分かかりうる（上の「GitHub 版との関係」）。時刻を変えるかは別途決める。
 
+## Sansan 名刺の取り込み（sansanSync・2026-12-30 追加）
+
+> 正典: 起動の中身は `src/lib/sansanSyncCore.js`、登録（時刻）は `src/functions/sansanSync.js`、試験は `test/sansanSync.test.js`。時刻の正典は GitHub 版の `.github/workflows/sansan-sync.yml` と `src/functions/sansanSync.js` の 2 つで、ここには写さない（試験で 2 つの一致を確かめている）。取り込みの判定（窓・upsert・続き）はポータル側 `app/api/crm/sansan-sync/route.ts` が正典。
+
+- 目的: GitHub の schedule は最大 5 時間ほど遅れる（12/18〜12/24 実測）。受け口の窓は約 30 時間で、起動の間隔の最大は実測で約 27.3 時間（12/17 6:23 → 12/18 9:41）、余裕は約 2.7 時間しかない。時刻どおりに起動する Azure 版を足す。
+- 呼び先: `https://portal.esco-duct.com/api/crm/sansan-sync` を `GET`・`Authorization: Bearer <CRON_SECRET>`。窓（`since`/`until`）は起動時に 1 回だけ決め、続きの呼び出しにも同じ値を渡す。
+- 続き: 応答が `done:false` なら `nextPageToken`（と `nextPageOffset`）を付けて続けて呼ぶ。**最大 5 回**で打ち切り、打ち切ったら失敗。
+- **待ち時間の上限**: 1 回の呼び出しは 120 秒（受け口の maxDuration は 60 秒・App Service の front-end は 230 秒）。**1 回の実行の全体は 200 秒**（続き 5 回 × 120 秒 = 600 秒まで伸びるのを防ぐ）。超えたら失敗として Teams へ知らせる（試験あり）。
+- **失敗の扱い**: HTTP 200 以外・時間切れ・通信失敗・`ok:false`・続きの記号なし・5 回で終わらない、は失敗。失敗した時だけ `MONITORING_TEAMS_WEBHOOK_URL` へ 1 回送る。`CRON_SECRET` が無ければ何も送らず記録のみ。なお受け口は `SANSAN_API_KEY` 未設定だと 200 で `ok:false` を返すため、その場合も失敗として知らせる。
+- 記録に出すのは HTTP の状態と件数（`ok`・`configured`・`done`・`pages`・`total`・`created`・`updated`）だけ。応答の本文・名刺の内容・例外の本文・トークンの値は出さない（試験で確かめている）。
+- **GitHub 版との関係**: `.github/workflows/sansan-sync.yml` は**予備として残す**（削除しない）。並走しても、受け口は更新日時で upsert するので件数は増えない（同じ名刺を 2 回書き直すだけ）。
+- 止め方: Azure Portal → Function App `esco-devlop-cron-jw` → 関数 `sansanSync` を「無効」にする（コード変更・デプロイなし）。GitHub 版は残るので取り込み自体は続く。GitHub 版も止める時は `sansan-sync.yml` の schedule を外す（別作業・社長確認後）。
+- 戻し方: 関数を「有効」へ戻す。コードを戻す時は本変更のマージ前の版を zip して再デプロイ（デプロイは社長確認後）。
+- 確かめ方: Application Insights（`esco-devlop-cron-jw-ai`）で `[sansan-sync] call 1: HTTP status: 200` と `counts:` の行、最後の `Sansan sync completed` を見る。
+
+### 費用（2026-12-30 数え直し）
+- 単価（公式）: Azure Retail Prices API（`https://prices.azure.com/api/retail/prices`・サービス Functions・リージョン japanwest・USD）を **2026-12-30 に確認**。Flex Consumption の On Demand は **$0.000026 /GB-s**（無料枠を超えた分）・実行回数は **$0.40 /百万回**（$0.000004 /10 回）。無料枠は月 250,000 実行・100,000 GB-s（サブスクリプション全体で合算）。12/24 の営業コーチの行は料金ページの金額欄が取れず Learn の例の単価を使っていたが、同じ値であることが公式 API で確かめられた。
+- 構成: インスタンスメモリ 2,048 MB（2 GB）・On Demand（常時待機なし）。
+- 足す量: 1 日 1 回 = 月 30〜31 実行。**1 回の実行の全体の上限が 200 秒**なので、最大 200 秒 × 2 GB × 31 回 = **12,400 GB-s/月**。
+- **最悪 月 約 50 円**（$0.000026 × 12,400 ≒ $0.32・1 ドル 155 円で換算・全回が上限まで使い・無料枠を使い切り済みの場合）。実行回数分は $0.00002 未満で無視できる。**通常は 1 回 60 秒前後で月 約 3,700 GB-s（約 15 円相当・無料枠の内）**。
+- 営業コーチの分（最悪 約 24,800 GB-s/月）と合わせた最悪は 約 37,200 GB-s/月 で、無料枠 100,000 GB-s の内に収まるが、既存の 5 分おき 2 関数と 15 分おき 1 関数（月 約 20,160 実行）の GB-s は**未計測**。無料枠の残りは Azure の使用量画面（メトリクス `OnDemandFunctionExecutionUnits ÷ 1,024,000` = GB-s）で確かめる。
+
 ## App Settings（値はコードに書かない）
 
 | 名前 | 用途 | 未設定時の挙動 |
