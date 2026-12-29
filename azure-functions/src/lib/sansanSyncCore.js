@@ -16,7 +16,7 @@ const SANSAN_SYNC_URL = "https://portal.esco-duct.com/api/crm/sansan-sync";
 //    含めて 120 秒にする（GitHub 版の curl は上限なしだった）。
 const REQUEST_TIMEOUT_MS = 120_000;
 // 1 回の実行（続きの呼び出しを含む全体）の上限。続き 5 回 × 120 秒 = 600 秒まで伸びるのを防ぐ。
-// 超えたら失敗として知らせる。
+// 超えたら失敗として知らせる。注意: 60 秒前後かかる日は 4 回目が残り約 20 秒で切れ、実質 3 回前後（README 参照）。Teams への投稿（30 秒）はこの外。
 const TOTAL_TIMEOUT_MS = 200_000;
 // 続きの呼び出しを含めた最大回数。打ち切ったら失敗扱い。
 const MAX_CALLS = 5;
@@ -78,7 +78,17 @@ async function runSansanSync({
   const webhookUrl = env.MONITORING_TEAMS_WEBHOOK_URL;
 
   if (!cronSecret) {
-    log(`[${label}] CRON_SECRET is not set. Skipping Sansan sync call (no request sent, no notification).`);
+    // 合言葉が無いと毎朝黙って何もしなくなるため、要求は送らず、error で記録し、失敗として Teams へ 1 回知らせる（値は出さない）。
+    error(`[${label}] CRON_SECRET is not set. No request was sent.`);
+    if (webhookUrl) {
+      const teamsStatus = await postCard(webhookUrl, {
+        title: "🔴 devlop cron 失敗検知",
+        body: "ワークフロー: `sansanSync (Azure Functions)`\n\n結論: failure (CRON_SECRET が未設定のため要求を送れません)",
+      });
+      log(`[${label}] Teams webhook post: HTTP ${teamsStatus}`);
+    } else {
+      log(`[${label}] MONITORING_TEAMS_WEBHOOK_URL is not set. Skipping notification.`);
+    }
     return { status: null, outcome: "no_secret", calls: 0 };
   }
 
@@ -140,7 +150,8 @@ async function runSansanSync({
       outcome = "http_error";
       break;
     }
-    if (last.counts.ok === false) {
+    // ok が true の時だけ成功。本文が読めない・ok の欄が無い 200（途中の装置の HTML・空本文など）も失敗にする。
+    if (last.counts.ok !== true) {
       outcome = "app_error";
       break;
     }
@@ -172,7 +183,7 @@ async function runSansanSync({
   if (webhookUrl) {
     const word = {
       http_error: `HTTP ${status}`,
-      app_error: "同期失敗(応答が ok:false または続きの記号なし)",
+      app_error: "同期失敗(応答が ok:true でない・読めない・続きの記号なし)",
       timeout: "時間切れ(1 回の上限)",
       total_timeout: "時間切れ(全体の上限 200 秒)",
       network: "通信失敗",

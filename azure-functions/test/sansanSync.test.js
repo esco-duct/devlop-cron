@@ -101,6 +101,21 @@ test("done:false は nextPageToken と nextPageOffset を付けて続けて呼�
   assert.equal(h.cards.length, 0);
 });
 
+test("窓（since/until）は起動時に 1 回だけ決める: 呼び出しのたびに進む時計でも全呼び出しで同じ", async () => {
+  let t = Date.UTC(2026, 11, 30, 21, 20, 0);
+  const bodies = [pageBody("tokA_1", 1), pageBody("tokB_2", 2), pageBody("tokC_3", 3), okBody()];
+  const h = harness({
+    now: () => (t += 7_000),
+    fetchImpl: async (u, i, n) => fakeRes(200, bodies[n - 1]),
+  });
+  const r = await h.run();
+  assert.equal(r.outcome, "ok");
+  assert.equal(h.fetchCalls.length, 4);
+  const qs = h.fetchCalls.map((c) => new URL(c.url).searchParams);
+  assert.equal(new Set(qs.map((q) => q.get("since"))).size, 1);
+  assert.equal(new Set(qs.map((q) => q.get("until"))).size, 1);
+});
+
 test("done:false が続くと 5 回で打ち切り、失敗として Teams へ 1 回", async () => {
   const h = harness({ fetchImpl: async (u, i, n) => fakeRes(200, pageBody(`tok${n}`, n)) });
   const r = await h.run();
@@ -119,12 +134,34 @@ test("done:false なのに続きの記号が無ければ続けず失敗", async 
   assert.equal(h.cards.length, 1);
 });
 
-test("CRON_SECRET が無いと要求を送らず、通知もしない", async () => {
+test("CRON_SECRET が無いと要求を送らず、error で記録し、Teams へ 1 回（値は出さない）", async () => {
+  const h = harness({ fetchImpl: async () => fakeRes(200, okBody()), env: { MONITORING_TEAMS_WEBHOOK_URL: HOOK } });
+  const r = await h.run();
+  assert.equal(r.outcome, "no_secret");
+  assert.equal(h.fetchCalls.length, 0);
+  assert.equal(h.errors.length, 1);
+  assert.equal(h.cards.length, 1);
+  assert.ok(h.cards[0].card.body.includes("CRON_SECRET"));
+  assert.ok(!everything(h).includes(HOOK));
+});
+
+test("CRON_SECRET も Webhook も無い時は要求なし・error 記録のみ・投稿なし", async () => {
   const h = harness({ fetchImpl: async () => fakeRes(200, okBody()), env: {} });
   const r = await h.run();
   assert.equal(r.outcome, "no_secret");
   assert.equal(h.fetchCalls.length, 0);
+  assert.equal(h.errors.length, 1);
   assert.equal(h.cards.length, 0);
+});
+
+test("200 でも本文が読めない・ok の欄が無い・ok が true でないなら失敗として Teams へ 1 回ずつ", async () => {
+  for (const body of ["<html>gateway</html>", "", "{}", JSON.stringify({ done: true }), JSON.stringify({ ok: "yes", done: true })]) {
+    const h = harness({ fetchImpl: async () => fakeRes(200, body) });
+    const r = await h.run();
+    assert.equal(r.outcome, "app_error", `body=${JSON.stringify(body)}`);
+    assert.equal(h.cards.length, 1);
+    assert.ok(!h.logs.some((m) => m.includes("completed")));
+  }
 });
 
 test("1 回の上限で時間切れ: 失敗として Teams へ 1 回（文言は時間切れ）", async () => {
