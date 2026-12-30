@@ -6,7 +6,7 @@
   "main": "src/functions/*.js",
   "scripts": {
     "start": "func start",
-    "test": "node --test test/salesCoachDraft.test.js"
+    "test": "node --test test/salesCoachDraft.test.js test/sansanSync.test.js"
   },
   "dependencies": {
     "@azure/functions": "^4.5.1"
