@@ -93,7 +93,9 @@ class T(unittest.TestCase):
         self.assertEqual(kv["ext_stop"], "0")
 
     def test_restoreerr(self):
-        ok = "pg_restore: error: could not execute query: ERROR:  x\nCommand was: CREATE\npg_restore: warning: errors ignored on restore: 1\n"
+        ok = ("pg_restore: error: could not execute query: ERROR:  x\nCommand was: CREATE\n"
+              "pg_restore: error: while PROCESSING TOC:\npg_restore: error: while INITIALIZING:\npg_restore: error: while FINALIZING:\n"
+              "pg_restore: from TOC entry 1; 1259 1 TABLE public a x\npg_restore: warning: errors ignored on restore: 1\n")
         self.assertEqual(run("restoreerr", self.f("e1", ok))[1]["other"], "0")
         bad = ok + "pg_restore: error: unexpected end of file\n"
         self.assertEqual(run("restoreerr", self.f("e2", bad))[1]["other"], "1")

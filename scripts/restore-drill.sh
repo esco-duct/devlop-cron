@@ -26,8 +26,8 @@ LIB="$HERE/restore_drill_lib.py"
 PORT=54329
 FRESH_MIN=3 # 新しさ: 時刻の列を持つ表(分けた表は親だけ)のうち、7 日以内に動いた表がこの数以上
 MAX_AGE_DAYS=10 # 控えの日付が今日からこの日数より前なら「控えが新しくない」
-RESTORE_RATIO=8 # 戻した DB の大きさの見積り = 控えの大きさ × この倍率(週次の実測は約 6.5 倍に余裕を見た値)
-FREE_EXTRA_GB=2 # 要る空き = 見積り + この余裕(WAL 1GB + 作業用 1GB)
+RESTORE_RATIO=14 # 戻した DB の大きさの見積り = 大きい方の控え(1 つ・約 0.5GB)× この倍率。戻した DB 約 7.1GB ÷ 控え 1 つ約 0.54GB = 約 13 倍に余裕を見た値(見積りで実測ではない)
+FREE_EXTRA_GB=3 # 要る空き = 見積り + この余裕(WAL 1GB + 作業用 2GB)
 
 WORK=""
 PG_BIN=""
@@ -82,14 +82,17 @@ refuse_foreign_env() {
 cleanup() {
   local rc=$?
   set +e
-  local ok=1 st
+  local ok=1 st had_db=0 was_pass=$PASS_PENDING
   if [ -n "$WORK" ] && [ -n "$PG_BIN" ] && [ -d "$WORK/pgdata" ]; then
+    had_db=1
     "$PG_BIN/pg_ctl" -D "$WORK/pgdata" -m immediate stop >/dev/null 2>&1
     "$PG_BIN/pg_ctl" -D "$WORK/pgdata" status >/dev/null 2>&1; st=$?
     if [ "$st" -ne 3 ]; then ok=0; fi # 3 = 動いていない(止まった)
   fi
   if [ -n "$WORK" ]; then
-    if [ "$ok" -eq 1 ]; then say "片付け: DB を止めた(止まった事を確認)・ファイルは機械と一緒に捨てられる"; else say "片付け: DB が止まった事を確かめられなかった"; fi
+    if [ "$had_db" -eq 0 ]; then say "片付け: DB は起動していない・ファイルは機械と一緒に捨てられる"
+    elif [ "$ok" -eq 1 ]; then say "片付け: DB を止めた(止まった事を確認)・ファイルは機械と一緒に捨てられる"
+    else say "片付け: DB が止まった事を確かめられなかった"; fi
   fi
   rc=$FINAL_RC
   if [ "$ok" -ne 1 ]; then rc=1; PASS_PENDING=0; fi
@@ -98,7 +101,7 @@ cleanup() {
     say "結果: 合格"
     say "言える文: ${PASS_CUR_DATE} の週次の控えは、空の DB へ最後まで戻せた。前の週と比べて、消えた表・空になった表は無い。"
     say "言えない事: 本番と同じ・全部戻せる・ポータルが動く・勤怠と現場の DB。CHECK と NOT NULL は数えていない。"
-  elif [ "$PASS_PENDING" = 1 ]; then
+  elif [ "$was_pass" = 1 ]; then
     say "不合格: DB が止まった事を確かめられなかったため、合格とは言わない"
   fi
   exit "$rc"

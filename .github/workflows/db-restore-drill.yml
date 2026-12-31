@@ -85,19 +85,20 @@ jobs:
       - name: List backups (names stay in a file)
         run: |
           set -uo pipefail
+          # GitHub は run を bash -e で流す。失敗を受ける命令は、すべて || rc=$? の形で書く
           mkdir -p "$DRILL_ROOT/in" "$DRILL_ROOT/meta" "$DRILL_ROOT/work"
+          rc=0
           az storage blob list \
             --account-name "$STORAGE_ACCOUNT" --container-name "$CONTAINER" --auth-mode login \
-            --query "[].[name, properties.contentLength]" -o tsv > "$DRILL_ROOT/meta/list.tsv" 2> "$DRILL_ROOT/meta/list.err"
-          rc=$?
+            --query "[].[name, properties.contentLength]" -o tsv > "$DRILL_ROOT/meta/list.tsv" 2> "$DRILL_ROOT/meta/list.err" || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "一覧の取得に失敗・終了値 ${rc}"
             echo "分け方: 環境が原因 / 次: 自動処理を直し、検収を通して 1 回だけやり直す"
             exit 1
           fi
-          python3 -I scripts/restore_drill_lib.py pick "$DRILL_ROOT/meta/list.tsv" "$DRILL_ROOT/meta/pick.kv" "$DUMP_PREFIX" > "$DRILL_ROOT/meta/pick.out" 2> "$DRILL_ROOT/meta/pick.err"
-          rc=$?
-          sed -e 's/^found=/見つけた控えの日付の数: /' -e 's/^cur_date=/最新: /' -e 's/^prev_date=/1 つ前: /' "$DRILL_ROOT/meta/pick.out"
+          rc=0
+          python3 -I scripts/restore_drill_lib.py pick "$DRILL_ROOT/meta/list.tsv" "$DRILL_ROOT/meta/pick.kv" "$DUMP_PREFIX" > "$DRILL_ROOT/meta/pick.out" 2> "$DRILL_ROOT/meta/pick.err" || rc=$?
+          sed -e 's/^found=/見つけた控えの日付の数: /' -e 's/^cur_date=/最新: /' -e 's/^prev_date=/1 つ前: /' "$DRILL_ROOT/meta/pick.out" || true
           if [ "$rc" -ne 0 ]; then
             echo "控えが 2 つ見つからない・終了値 ${rc}"
             echo "分け方: 控えが原因の疑い(週次の取得が止まっていないか担当が確かめる)"
@@ -108,11 +109,13 @@ jobs:
         run: |
           set -uo pipefail
           for tag in cur prev; do
-            name="$(grep "^${tag}_name=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2-)"
-            az storage blob download \
-              --account-name "$STORAGE_ACCOUNT" --container-name "$CONTAINER" --auth-mode login \
-              --name "$name" --file "$DRILL_ROOT/in/${tag}.dump" --only-show-errors -o none 2> "$DRILL_ROOT/meta/dl-${tag}.err"
-            rc=$?
+            name="$(grep "^${tag}_name=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2- || true)"
+            rc=0
+            if [ -z "$name" ]; then rc=66; else
+              az storage blob download \
+                --account-name "$STORAGE_ACCOUNT" --container-name "$CONTAINER" --auth-mode login \
+                --name "$name" --file "$DRILL_ROOT/in/${tag}.dump" --only-show-errors -o none 2> "$DRILL_ROOT/meta/dl-${tag}.err" || rc=$?
+            fi
             if [ "$rc" -ne 0 ]; then
               echo "控えの取得に失敗(${tag})・終了値 ${rc}"
               echo "分け方: 環境が原因 / 次: 自動処理を直し、検収を通して 1 回だけやり直す"
@@ -124,7 +127,7 @@ jobs:
       - name: Run restore drill
         run: |
           set -uo pipefail
-          kv() { grep "^$1=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2-; }
+          kv() { grep "^$1=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2- || true; }
           bash scripts/restore-drill.sh run --pg-bin /usr/lib/postgresql/17/bin --work-base "$DRILL_ROOT/work" \
             --cur "$DRILL_ROOT/in/cur.dump" "$(kv cur_date)" "$(kv cur_size)" \
             --prev "$DRILL_ROOT/in/prev.dump" "$(kv prev_date)" "$(kv prev_size)"
@@ -136,11 +139,12 @@ jobs:
           bad=0
           for d in "${DRILL_ROOT:-/nonexistent}"/work/restore-drill.*/pgdata; do
             [ -d "$d" ] || continue
-            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" -m immediate stop > /dev/null 2>&1
-            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" status > /dev/null 2>&1
-            [ "$?" -eq 3 ] || bad=1
+            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" -m immediate stop > /dev/null 2>&1 || true
+            st=0
+            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" status > /dev/null 2>&1 || st=$?
+            [ "$st" -eq 3 ] || bad=1
           done
-          if [ "$bad" -eq 0 ]; then echo "DB を止めた(止まった事を確認)・ファイルは機械と一緒に捨てられる"; else echo "DB が止まった事を確かめられなかった"; fi
+          if [ "$bad" -eq 0 ]; then echo "DB は止まっている(止まった事を確認)・ファイルは機械と一緒に捨てられる"; else echo "DB が止まった事を確かめられなかった"; fi
           test "$bad" -eq 0
 
       - name: Notify Teams on failure / timeout / cancel

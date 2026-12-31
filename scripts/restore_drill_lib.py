@@ -174,6 +174,10 @@ def cmd_restoreerr(path):
                     continue  # 付き添いの行(Command was ... など)
                 if ("could not execute query" in t or "errors ignored on restore" in t or "from TOC entry" in t):
                     continue
+                # DB の失敗に必ず付き添う、どこを処理していたかの行
+                if t.startswith(("pg_restore: while INITIALIZING:", "pg_restore: while PROCESSING TOC:", "pg_restore: while FINALIZING:",
+                                 "pg_restore: error: while INITIALIZING:", "pg_restore: error: while PROCESSING TOC:", "pg_restore: error: while FINALIZING:")):
+                    continue
                 other += 1
     except OSError:
         print("other=-1")

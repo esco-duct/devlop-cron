@@ -118,6 +118,8 @@ chk "f 外へつながりうる物(外部表・接続先)で戻す前に止ま�
 chk "f 戻す前に止まる" hasnt f "4 戻す"
 chk "f 件数だけ出す" has f "外へつながりうる物(接続先・接続の設定・外部表・購読)が 2 件在る"
 chk "f 合格とは言わない" hasnt f "結果: 合格"
+chk "f DB を起動していない回は「DB は起動していない」と出る" has f "片付け: DB は起動していない"
+chk "f 起動していないのに「止めた」とは言わない" hasnt f "片付け: DB を止めた"
 chk "f 数えられない物は 0 と扱わない(外部表は読まず NULL にする作り)" grep -q "IF r.k = 'f' THEN" "$SCRIPT"
 TODAY=20270110 drill "$SCRIPT" st2 good-cur.dump good-prev.dump
 chk "新しさ: 14 日前の控えは戻さず不合格" test "$(rc_of st2)" = 1
@@ -151,8 +153,9 @@ ln -s "$FIX/good-cur.dump" "$T/link.dump"
 env -i PATH="$PATH" HOME="$HOME" bash "$SCRIPT" run --pg-bin "$PGB" --work-base "$SHORT" --cur "$T/link.dump" 20261227 1 --prev "$FIX/good-prev.dump" 20261220 1 > "$OUTD/lnk.txt" 2>&1; echo $? > "$OUTD/lnk.rc"
 chk "リンクを渡すと始めずに止まる(終了値 64)" test "$(rc_of lnk)" = 64
 # 空きが足りない時は始めずに止まる(見積りの倍率を極端にした写しで確かめる)
-m="$(mutscript space 's#^RESTORE_RATIO=8#RESTORE_RATIO=100000000#')"
+m="$(mutscript space 's#^RESTORE_RATIO=14#RESTORE_RATIO=100000000#')"
 drill "$m" sp good-cur.dump good-prev.dump
+chk "空きが足りない回も「DB は起動していない」と出る" has sp "片付け: DB は起動していない"
 chk "空きが足りないと戻す前に止まる" bash -c "grep -q '足りない' '$OUTD/sp.txt' && ! grep -q '4 戻す' '$OUTD/sp.txt'"
 # 変異
 m="$(mutscript ext 's#ext_stop)" != "0" \]; then#ext_stop)" = "zz" ]; then#')"

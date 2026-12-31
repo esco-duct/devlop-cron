@@ -25,9 +25,19 @@ def code_lines(text):
     return [l for l in text.splitlines() if not l.lstrip().startswith("#")]
 
 
+def bare_status(code):
+    """GitHub は run を bash -e で流す。失敗を受ける行が「命令の次の行で rc=$?」の形だと、失敗した所で段が終わる。|| rc=$? の形だけ許す。"""
+    out = []
+    for i, ln in enumerate(code.split("\n")):
+        if re.match(r"^\s*[A-Za-z_]+=\$\?\s*$", ln) or re.search(r"\[\s+\"\$\?\"", ln):
+            out.append("-e の下で失敗を受けられない行(|| rc=$? の形にする): %d 行目" % (i + 1))
+    return out
+
+
 def check_real(text):
     v = []
     code = "\n".join(code_lines(text))
+    v += bare_status(code)
     on = re.search(r"^on:\n((?:[ ].*\n|\n)+)", code, re.M)
     keys = set(re.findall(r"^  ([a-z_]+):", on.group(1), re.M)) if on else set()
     if keys != {"workflow_dispatch"}:
@@ -83,6 +93,7 @@ def check_real(text):
 def check_test(text):
     v = []
     code = "\n".join(code_lines(text))
+    v += bare_status(code)
     if "pull_request_target" in code:
         v.append("pull_request_target が在る")
     if not re.search(r"^on:\n  pull_request:", code, re.M):
@@ -197,6 +208,8 @@ def main():
     mut("実ワークフローのジョブ env に runner.", check_real, real, R("      STORAGE_ACCOUNT: escodevlopbackup", "      STORAGE_ACCOUNT: escodevlopbackup\n      DRILL_ROOT: ${{ runner.temp }}/x"))
     mut("実ワークフローで vars. を使う", check_real, real, R("STORAGE_ACCOUNT: escodevlopbackup", "STORAGE_ACCOUNT: ${{ vars.X }}"))
     mut("実ワークフローに --today", check_real, real, R("--cur \"$DRILL_ROOT/in/cur.dump\"", "--today 20261229 --cur \"$DRILL_ROOT/in/cur.dump\""))
+    mut("実ワークフローに命令の次の行の rc=$?", check_real, real, R("|| rc=$?\n          if [ \"$rc\" -ne 0 ]; then\n            echo \"一覧", "\n          rc=$?\n          if [ \"$rc\" -ne 0 ]; then\n            echo \"一覧"))
+    mut("試験ワークフローに命令の次の行の st=$?", check_test, test, R("|| st=$?", "\n            st=$?"))
     mut("試験ワークフローから直接流す段を外す", check_test, test, R("leak-direct.sh", "run-all.sh"))
     mut("台本の公開の文に役の名前", lambda t: check_script(t, lib), script, R("担当へ回し、社長へ報告する", "Leo が Dex へ回し、社長へ報告する"))
 
