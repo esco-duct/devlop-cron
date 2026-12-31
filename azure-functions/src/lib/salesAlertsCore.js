@@ -52,7 +52,9 @@ function summarizeBody(bodyText) {
 
 /**
  * 1 つの kind を 1 回呼ぶ。
- * @returns {Promise<{ kind: string, status: number, outcome: "ok" | "http_error" | "timeout" | "network" }>}
+ * @returns {Promise<{ kind: string, status: number, outcome: "ok" | "http_error" | "bad_body" | "timeout" | "network" }>}
+ * ok=200 かつ本文の ok が true / http_error=200 以外 / bad_body=200 だが本文の ok が true でない（HTML・空の {}・ok:false など）
+ * / timeout=待ち時間の上限 / network=通信失敗
  */
 async function callKind({ kind, label, cronSecret, fetchImpl, log, timeoutMs, baseUrl }) {
   const controller = new AbortController();
@@ -94,7 +96,7 @@ async function callKind({ kind, label, cronSecret, fetchImpl, log, timeoutMs, ba
  * ただし受け口の ToDo の上限（SALES_ALERT_TODO_MAX_PER_RUN）は「1 回の実行」ごとなので、
  * 流し直しではその日の ToDo が上限の分だけ追加で作られうる。
  * 依存（fetch・Teams 投稿・ログ）は引数で受け取り、試験で差し替える。
- * @returns {Promise<{ results: Array<{ kind: string, status: number, outcome: string }>, outcome: "ok" | "failed" | "no_secret" }>}
+ * @returns {Promise<{ results: Array<{ kind: string, status: number, outcome: "ok" | "http_error" | "bad_body" | "timeout" | "network" }>, outcome: "ok" | "failed" | "no_secret" }>}
  */
 async function runSalesAlerts({
   env,
