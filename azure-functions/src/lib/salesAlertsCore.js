@@ -1,0 +1,143 @@
+/**
+ * 営業の朝の知らせ（段0・段5・30日無活動）の起動の中身（Azure Functions 非依存・試験用に分けた）。
+ * 呼び先: https://portal.esco-duct.com/api/sales/cron/alerts?kind=stage0|stage5|inactivity30 （POST・CRON_SECRET の Bearer）。
+ * 起動の登録は src/functions/salesAlerts.js。判定（会社の休み・対象・1日1回・クールダウン）はポータル側が持つ
+ * （app/api/sales/cron/alerts/route.ts と modules/sales/server/alerts/run.ts）。ここは叩くだけで、判定を足さない。
+ *
+ * ログ・通知に出すのは HTTP の状態と件数・固定語だけ。応答の本文・人の名前・例外の本文は出さない。
+ */
+
+const ALERTS_BASE_URL = "https://portal.esco-duct.com/api/sales/cron/alerts";
+
+// GitHub 版（.github/workflows/sales-alerts.yml）と同じ順。1 つが失敗しても次を呼ぶ（GitHub 版の `if: !cancelled()` と同じ）。
+const KINDS = ["stage0", "stage5", "inactivity30"];
+
+// 1 回の呼び出しの待ち時間の上限（ミリ秒）。受け口の最大実行時間は 60 秒（route.ts の maxDuration）。
+// Azure App Service の front-end は 230 秒で切るため、その前に自分側で諦める。
+const REQUEST_TIMEOUT_MS = 90_000;
+
+const COUNT_KEYS = ["ok", "dryRun", "planned", "created", "failed", "approverCount", "recipients", "sent", "noChannel", "skippedDup"];
+// skipped・outcome は固定語（company-closure・all-already-sent など）だけ通す。それ以外の文字列は出さない。
+const WORD_KEYS = ["skipped", "outcome"];
+const SAFE_WORD = /^[A-Za-z][A-Za-z0-9_/-]{0,39}$/;
+
+/**
+ * 応答本文から件数と状態だけを取り出す。JSON でなければ空。本文そのものは返さない。
+ * planned・created は種類別の件数の入れ物なので、数の合計に直して出す（種類名も出さない）。
+ * @param {string} bodyText
+ * @returns {Record<string, number | boolean | string>}
+ */
+function summarizeBody(bodyText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== "object") return {};
+  const out = {};
+  for (const key of COUNT_KEYS) {
+    const v = parsed[key];
+    if (Array.isArray(v)) out[key] = v.length;
+    else if (typeof v === "number" || typeof v === "boolean") out[key] = v;
+    else if (v && typeof v === "object") {
+      out[key] = Object.values(v).reduce((a, n) => a + (typeof n === "number" ? n : 0), 0);
+    }
+  }
+  for (const key of WORD_KEYS) {
+    if (typeof parsed[key] === "string" && SAFE_WORD.test(parsed[key])) out[key] = parsed[key];
+  }
+  return out;
+}
+
+/**
+ * 1 つの kind を 1 回呼ぶ。
+ * @returns {Promise<{ kind: string, status: number, outcome: "ok" | "http_error" | "timeout" | "network" }>}
+ */
+async function callKind({ kind, label, cronSecret, fetchImpl, log, timeoutMs, baseUrl }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let status = 0;
+  let summary = {};
+  let outcome = "ok";
+  try {
+    const res = await fetchImpl(`${baseUrl}?kind=${kind}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${cronSecret}` },
+      signal: controller.signal,
+    });
+    status = res.status;
+    // 本文は件数の取り出しにだけ使い、ログには出さない。
+    summary = summarizeBody(await res.text());
+  } catch (err) {
+    outcome = err && err.name === "AbortError" ? "timeout" : "network";
+  } finally {
+    clearTimeout(timer);
+  }
+  if (outcome === "timeout" || outcome === "network") {
+    status = 0;
+    log(`[${label}] ${kind}: request ended without a response: ${outcome} (limit ${Math.round(timeoutMs / 1000)}s)`);
+  }
+  log(`[${label}] ${kind}: HTTP status: ${status}`);
+  log(`[${label}] ${kind}: counts: ${JSON.stringify(summary)}`);
+  if (outcome === "ok" && (status !== 200 || summary.ok === false)) outcome = "http_error";
+  return { kind, status, outcome };
+}
+
+/**
+ * 1 回分の起動。attempt は 1（8:00 JST・記録のみ）か 2（8:30 JST・失敗した時だけ Teams へ 1 回）。
+ * 同じ日の 2 回目は、受け口の台帳（SalesAlertLog の一意制約）が何も作らず何も送らない（ここでは重複を防ぐ仕組みを持たない）。
+ * 依存（fetch・Teams 投稿・ログ）は引数で受け取り、試験で差し替える。
+ * @returns {Promise<{ results: Array<{ kind: string, status: number, outcome: string }>, outcome: "ok" | "failed" | "no_secret" }>}
+ */
+async function runSalesAlerts({
+  attempt,
+  env,
+  fetchImpl,
+  postCard,
+  log,
+  error,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  baseUrl = ALERTS_BASE_URL,
+}) {
+  const label = attempt === 2 ? "8:30 (backup)" : "8:00";
+  const cronSecret = env.CRON_SECRET;
+  const webhookUrl = env.MONITORING_TEAMS_WEBHOOK_URL;
+
+  if (!cronSecret) {
+    log(`[${label}] CRON_SECRET is not set. Skipping sales alerts call (no request sent, no notification).`);
+    return { results: [], outcome: "no_secret" };
+  }
+
+  const results = [];
+  for (const kind of KINDS) {
+    results.push(await callKind({ kind, label, cronSecret, fetchImpl, log, timeoutMs, baseUrl }));
+  }
+
+  const failed = results.filter((r) => r.outcome !== "ok");
+  if (failed.length === 0) {
+    log(`[${label}] Sales alerts run completed.`);
+    return { results, outcome: "ok" };
+  }
+
+  for (const f of failed) {
+    error(`[${label}] Sales alerts endpoint (${f.kind}) did not return 200: ${f.status || f.outcome}`);
+  }
+  if (attempt === 2 && webhookUrl) {
+    const shown = failed
+      .map((f) => `${f.kind}: ${f.status ? `HTTP ${f.status}` : f.outcome === "timeout" ? "時間切れ" : "通信失敗"}`)
+      .join(" / ");
+    const teamsStatus = await postCard(webhookUrl, {
+      title: "🔴 devlop cron 失敗検知",
+      body: `ワークフロー: \`salesAlertsBackup (Azure Functions・8:30)\`\n\n結論: failure (${shown})`,
+    });
+    log(`[${label}] Teams webhook post: HTTP ${teamsStatus}`);
+  } else if (attempt === 2) {
+    log(`[${label}] MONITORING_TEAMS_WEBHOOK_URL is not set. Skipping notification.`);
+  } else {
+    log(`[${label}] Record only (no notification at 8:00; the 8:30 run is the notice point).`);
+  }
+  return { results, outcome: "failed" };
+}
+
+module.exports = { runSalesAlerts, summarizeBody, ALERTS_BASE_URL, KINDS, REQUEST_TIMEOUT_MS };
