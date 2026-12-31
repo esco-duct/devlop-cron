@@ -163,6 +163,15 @@ def check_nodelete(texts):
     return v
 
 
+def check_runs_on(t):
+    """runs-on が ubuntu-latest だけである事(消す命令を置かない前提は、1 回ごとに捨てられる機械の上だけで動く事)"""
+    v = []
+    vals = re.findall(r"^\s*runs-on:\s*(.+?)\s*$", "\n".join(code_lines(t)), re.M)
+    if not vals or any(x != "ubuntu-latest" for x in vals):
+        v.append("runs-on が ubuntu-latest だけではない: %s" % vals)
+    return v
+
+
 def actionlint_ok(paths):
     import shutil
     import subprocess
@@ -192,7 +201,8 @@ def main():
     files = {"real": real, "test": test, "script": script, "lib": lib}
     for rel in ("tests/restore-drill/run-all.sh", "tests/restore-drill/fixture.sh", "tests/restore-drill/leak-direct.sh"):
         files[rel] = read(rel)
-    expect("消す命令が無い(8 ファイル)", check_nodelete(files) == [])
+    expect("消す命令が無い(7 ファイル)", check_nodelete(files) == [])
+    expect("runs-on が ubuntu-latest だけ(使い回す自前の機械では動かさない)", check_runs_on(real) == [] and check_runs_on(test) == [])
     al = actionlint_ok([os.path.join(ROOT, REAL), os.path.join(ROOT, TEST)])
     if al is not None:
         expect("actionlint を通る(手元に在る時だけ)", al)
@@ -233,6 +243,7 @@ def main():
     mut("外の口の設定の印を見ない", check_guards, script, R("'la=' ||", "'' ||"))
     mut("台本に表の名前の直書き", lambda t: check_script(t, lib), script, R("FROM pg_class c JOIN", "FROM public.sample_tbl, pg_class c JOIN"))
 
+    mut("自前の機械へ向ける", check_runs_on, real, R("runs-on: ubuntu-latest", "runs-on: [self-hosted, linux]"))
     mut("消す命令を足す", lambda t: check_nodelete({"x": t}), script, R("set -uo pipefail", "set -uo pipefail\nfind /x " + DEL_WORDS[0]))
     mut("実ワークフローのジョブ env に runner.", check_real, real, R("      STORAGE_ACCOUNT: escodevlopbackup", "      STORAGE_ACCOUNT: escodevlopbackup\n      DRILL_ROOT: ${{ runner.temp }}/x"))
     mut("実ワークフローで vars. を使う", check_real, real, R("STORAGE_ACCOUNT: escodevlopbackup", "STORAGE_ACCOUNT: ${{ vars.X }}"))
