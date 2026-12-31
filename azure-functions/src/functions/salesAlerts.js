@@ -5,7 +5,7 @@ const { runSalesAlertsOrThrow } = require("../lib/salesAlertsCore");
 // 営業の朝の知らせ（段0・段5・30日無活動）を、平日（月〜金）の日本時間 8:00 に、Azure Functions から 1 日 1 回起動する。
 // 動きの正典: src/lib/salesAlertsCore.js と、ポータルの受け口（app/api/sales/cron/alerts/route.ts）。ここでは判定しない。
 // NCRONTAB は UTC 基準: 日本時間 8:00 は前日 23:00 UTC・曜日は UTC の日〜木（0-4）。時刻の正典はこのファイル。
-// 失敗と設定不足は、知らせを出す事を試みた後で、固定の文の例外で終わる（実行の履歴で「失敗」と見える）。
+// 呼び出しの失敗か CRON_SECRET が無い時は、知らせを出す事を試みた後で、固定の文の例外で終わる（実行の履歴で「失敗」と見える）。3 種類を流すのは CRON_SECRET が在る時だけ。
 // Azure の自動のやり直しは付けない。
 
 async function salesAlertsHandler(myTimer, context) {

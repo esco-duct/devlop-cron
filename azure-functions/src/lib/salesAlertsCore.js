@@ -14,7 +14,7 @@ const KINDS = ["stage0", "stage5", "inactivity30"];
 const REQUEST_TIMEOUT_MS = 90_000;
 
 const COUNT_KEYS = ["ok", "dryRun", "planned", "created", "failed", "approverCount", "recipients", "sent", "noChannel", "skippedDup"];
-// skipped・outcome は、短い英数字の語（形を確かめたもの）だけ通す。それ以外の文字列は出さない。
+// skipped・outcome は、短い語（英数字と _ / -）だけ通す。それ以外の文字列は出さない。
 const WORD_KEYS = ["skipped", "outcome"];
 const SAFE_WORD = /^[A-Za-z][A-Za-z0-9_/-]{0,39}$/;
 
@@ -143,8 +143,8 @@ async function runSalesAlerts({
   return { results, outcome: "failed" };
 }
 
-// 失敗しても Azure の実行の履歴で「成功」に見えないよう、3 種類を流し、知らせを試みた後で、
-// 結果が ok でなければ固定の文だけの例外で終わらせる（例外の文に受け口の返事・秘密の値を入れない）。
+// 失敗しても Azure の実行の履歴で「成功」に見えないよう、知らせを試みた後で、
+// 呼び出しの失敗か CRON_SECRET が無い時は固定の文だけの例外で終わらせる（例外の文に受け口の返事・秘密の値を入れない）。3 種類を流すのは CRON_SECRET が在る時だけ。
 // 例外にするのは知らせを試みた後（知らせの前に例外にしない）。
 const FAILURE_MESSAGE = "sales alerts run failed";
 async function runSalesAlertsOrThrow(args) {
