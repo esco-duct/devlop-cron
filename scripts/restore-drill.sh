@@ -125,6 +125,7 @@ fsync = off
 synchronous_commit = off
 full_page_writes = off
 max_wal_size = '1GB'
+autovacuum = off
 EOF
   "$PG_BIN/pg_ctl" -D "$WORK/pgdata" -l "$LOGD/server.log" -w start >"$LOGD/start.log" 2>&1 || return 1
   export PGHOST="$SOCK" PGPORT="$PORT" PGUSER=drill PGDATABASE=drill
@@ -357,6 +358,14 @@ cmd_run() {
     return
   fi
   listen="${lraw#la=}"
+  # 自動の掃除が切れている事を実測する(掃除の取り消し 57014 が記録に残り、正しい控えを「控えの疑い」と誤るのを防ぐため)
+  local avraw avrc=0
+  avraw="$(pgq -At -c "SELECT 'av=' || current_setting('autovacuum')" 2>/dev/null)" || avrc=$?
+  if [ "$avrc" -ne 0 ] || [ "$avraw" != "av=off" ]; then
+    say "3 DB の起動: 自動の掃除が切れていない(または聞けなかった)ため止まる"
+    fail_with "DB の起動(自動の掃除)" env ""
+    return
+  fi
   local pmpid tcp="確認できず"
   pmpid="$(head -1 "$WORK/pgdata/postmaster.pid" 2>/dev/null)"
   if [ -n "$pmpid" ] && command -v lsof >/dev/null 2>&1; then
@@ -369,6 +378,7 @@ cmd_run() {
     so="$(ss -H -ltnp 2>/dev/null)" || mrc2=$?
     if [ "$mrc2" -eq 0 ]; then tcp="$(printf '%s\n' "$so" | grep -c "pid=${pmpid}," || true)"; fi
   fi
+  say "3 DB の起動: 自動の掃除=切(実測)"
   say "3 DB の起動: 外の口(TCP)= $([ -z "$listen" ] && echo 0 || echo 開いている)(設定)/ ${tcp}(実測)"
   if [ "$tcp" = "確認できず" ]; then
     say "3 DB の起動: 外の口を実測できなかった(測れないので止まる)"

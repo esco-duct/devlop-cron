@@ -28,6 +28,9 @@ SECRET = "TEST_BEARER_SECRET_DO_NOT_LOG"
 OWN_FILTER = {
     "access-log-prune.yml", "cashflow-autofill.yml", "crm-alerts.yml", "genba-intake-retention.yml",
     "sales-alerts.yml", "sf-archive-import.yml", "uptime-check.yml", "db-weekly-dump.yml",
+    # The two restore-drill workflows do not call the portal. Their public-log guard is the test below
+    # (RestoreDrillOwnGuardTest) plus tests/restore-drill/ (static check, leak group, leak-direct step).
+    "db-restore-drill.yml", "db-restore-drill-test.yml",
 }
 FAKE_CURL = '''\
 #!/usr/bin/env python3
@@ -65,6 +68,34 @@ def targets():
 def object_keys(script):
     """Names the summary reads, so that the fake response really fills each of them."""
     return sorted(set(re.findall(r"\.([A-Za-z][A-Za-z0-9]*)", script)) | {"error", "message", "results", "name"})
+
+
+class RestoreDrillOwnGuardTest(unittest.TestCase):
+    """The restore-drill workflows are excluded from the portal-response test above, so keep their own guard here.
+
+    They must never call the portal or curl, and the tests that watch their public log must stay wired in.
+    The real guards (marker search of the whole run log, no table names / row contents / error text) live in
+    tests/restore-drill/ and run only in db-restore-drill-test.yml on made-up data.
+    """
+    NAMES = ("db-restore-drill.yml", "db-restore-drill-test.yml")
+
+    def test_no_portal_call_and_no_raw_response_printing(self):
+        for name in self.NAMES:
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+            self.assertNotIn("portal.esco-duct.com", code, name)
+            self.assertNotIn("curl http", code, name)
+            self.assertNotRegex(code, r"(?m)^\s*(cat|tail|head)\s+[^|]*(\.err|\.log|\.out|server\.log)", name)
+
+    def test_own_guards_stay_wired(self):
+        restore = WORKFLOWS.parent.parent / "tests" / "restore-drill"
+        static = (restore / "test_static.py").read_text(encoding="utf-8")
+        for name in self.NAMES:
+            self.assertIn(name, static, name)  # the static check reads both workflows
+        test_wf = (WORKFLOWS / "db-restore-drill-test.yml").read_text(encoding="utf-8")
+        self.assertIn("tests/restore-drill/run-all.sh", test_wf)  # leak group
+        self.assertIn("tests/restore-drill/leak-direct.sh", test_wf)  # marker run, output shown as is
+        self.assertTrue((restore / "leak-direct.sh").exists())
 
 
 class PublicLogSummaryTest(unittest.TestCase):

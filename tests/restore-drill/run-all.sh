@@ -216,6 +216,12 @@ chk "読めない時の文" has sq "失敗の記録を取れない・読めな�
 m="$(mutscript re 's#restoreerr "$LOGD/restore-$tag.err"#restoreerr "$LOGD/none.err"#')"
 drill "$m" re good-cur.dump good-prev.dump
 chk "命令自身の出力が読めない時は不合格" test "$(rc_of re)" = 1
+# 自動の掃除が切れている(実測)。切る設定を外すと、始めずに止まる
+chk "自動の掃除=切 が実測で出る" has a "3 DB の起動: 自動の掃除=切(実測)"
+m="$(mutscript av 's#^autovacuum = off$#autovacuum = on#')"
+drill "$m" av good-cur.dump good-prev.dump
+mutchk "自動の掃除の設定を外すと止まる(終了値 1)(検出)" test "$(rc_of av)" = 1
+mutchk "自動の掃除の設定を外すと、その文が出る(検出)" has av "自動の掃除が切れていない"
 # SHOW の失敗(外の口の設定を聞けない)
 m="$(mutscript sh "s#current_setting('listen_addresses')#current_setting('no_such_setting_x')#")"
 drill "$m" sh good-cur.dump good-prev.dump

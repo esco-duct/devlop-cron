@@ -142,6 +142,8 @@ def check_guards(text_script):
         ("|| wrc=$?", "行数の書き出しの終了値の受け取り"),
         ("|| crc=$?", "戻した DB の数の取得の終了値の受け取り"),
         ("MAX_GAP_DAYS", "前の週との間隔の決まり"),
+        ("autovacuum = off", "使い捨て DB の自動の掃除を切る設定"),
+        ("av=off", "自動の掃除が切れている事の実測"),
     ):
         if need not in text_script:
             v.append("確認が無い: %s" % why)
@@ -222,6 +224,7 @@ def main():
     mut("台本に set -x", lambda t: check_script(t, lib), script, R("set -uo pipefail", "set -uox pipefail"))
     mut("行数の照合を外す", check_guards, script, R('[ "$ntab" != "$nuniq" ]', 'false'))
     mut("切り出しの終了値を見ない", check_guards, script, R('[ "$trc" -ne 0 ]', 'false'))
+    mut("自動の掃除を切る設定を外す", check_guards, script, R("autovacuum = off", "autovacuum = on"))
     mut("外の口の設定の印を見ない", check_guards, script, R("'la=' ||", "'' ||"))
     mut("台本に表の名前の直書き", lambda t: check_script(t, lib), script, R("FROM pg_class c JOIN", "FROM public.sample_tbl, pg_class c JOIN"))
 
