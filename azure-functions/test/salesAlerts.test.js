@@ -231,3 +231,10 @@ test("関数の登録は、失敗で例外に終わる版（runSalesAlertsOrThro
   assert.ok(/return runSalesAlertsOrThrow\(\{/.test(js));
   assert.ok(!/return runSalesAlerts\(\{/.test(js));
 });
+// 同じ予定を GitHub 版に残さない（二重の起動元にしない）。手動の確認用の workflow_dispatch は残す。
+test("GitHub 版 sales-alerts.yml に schedule（cron）は無く、手動起動は残っている", () => {
+  const yml = fs.readFileSync(path.join(__dirname, "../../.github/workflows/sales-alerts.yml"), "utf8");
+  assert.ok(!/^\s*schedule:/m.test(yml), "schedule が残っている");
+  assert.ok(!/^\s*-?\s*cron:/m.test(yml), "cron が残っている");
+  assert.ok(/workflow_dispatch:/.test(yml));
+});

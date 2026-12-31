@@ -2,12 +2,8 @@
 name: sales-alerts
 
 on:
-  schedule:
-    # 平日 08:00 JST(UTC 23:00・曜日 0-4 = 日〜木 UTC = 月〜金 JST)。祝日も走る(ポータル側で冪等)。
-    # 正典: devlop docs/sf-exit/sales-alerts-cron.yml.example(「平日 08:00 JST」)。
-    # 定期実行では inputs.dry_run が空になり、DRY_IN != "true" のため dryRun なし=本番の動き
-    # (ToDo 作成・Teams 送信が実際に行われる)。確認だけしたい時は workflow_dispatch の dry_run=true を使う。
-    - cron: "0 23 * * 0-4"
+  # 定期実行は Azure Functions（azure-functions/src/functions/salesAlerts.js・平日 JST 8:00 と予備 8:30）へ移した。
+  # GitHub の schedule は数時間遅れるため。ここは手動の確認用（dry_run=true が既定）だけ残す。時刻の正典は salesAlerts.js。
   workflow_dispatch:
     inputs:
       dry_run:

@@ -91,6 +91,18 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 - **最悪 月 約 59 円**（$0.000026 × 14,260 ≒ $0.37 × 160 円・全回が上限まで使い投稿も 30 秒かかり・無料枠を使い切り済みの場合）。実行回数分は $0.00002 未満で無視できる。**通常は 1 回 60 秒前後で月 約 3,700 GB-s（約 15 円相当・無料枠の内に収まる見込み）**。60 秒は仮定で実測ではない。
 - 営業コーチの最悪分（約 24,800 GB-s/月）と合わせた最悪は 約 39,100 GB-s/月。無料枠 100,000 GB-s の内に**収まる見込みだが未確認**: 既存の 5 分おき 2 関数と 15 分おき 1 関数（月 約 20,160 実行）の GB-s は未計測で、1 回 2 秒なら それだけで約 80,000 GB-s になりうる。無料枠の残りは Azure の使用量画面（メトリクス `OnDemandFunctionExecutionUnits ÷ 1,024,000` = GB-s）で確かめる。
 
+## 営業の朝の知らせ（salesAlerts・2027-01-01 追加）
+
+> 正典: 起動の中身は `src/lib/salesAlertsCore.js`、登録（時刻）は `src/functions/salesAlerts.js`、試験は `test/salesAlerts.test.js`。判定（会社の休み・祝日・対象・1 日 1 回・クールダウン）はポータル側 `app/api/sales/cron/alerts/route.ts` と `modules/sales/server/alerts/run.ts` が正典で、ここでは判定を足さない。時刻はここには写さない（`salesAlerts.js` が正典）。
+
+- 呼び先: `https://portal.esco-duct.com/api/sales/cron/alerts?kind=stage0|stage5|inactivity30` を `POST`・`Authorization: Bearer <CRON_SECRET>`。3 種類を順に 1 回ずつ。1 つが失敗しても残りを呼ぶ。
+- `salesAlerts`: 平日 1 回（1 本目）。失敗しても記録のみ。`salesAlertsBackup`: 平日 1 回（予備・30 分後）。**失敗した時だけ** Teams へ 1 回送る。
+- **同じ日に 2 回届かない事**: 受け口の台帳（`SalesAlertLog` の一意制約）が、ToDo は「作成と台帳を 1 トランザクション」、ダイジェストは「先に台帳へ枠取り」で止める（受け口の試験 `run.test.ts` に「同じ日に 2 回叩いても増えない」がある）。この関数は重複を防ぐ仕組みを持たない。
+- GitHub 版 `sales-alerts.yml` の schedule は外した（手動の確認用だけ残す）。
+- 切り替えの順番: ① 先に Azure へ配る（GitHub 版の schedule がある間は並走。2 回目は受け口が止める）→ ② 平日 1 回、Application Insights で 1 本目の 200 と件数を確かめる → ③ その後に GitHub 版の schedule を外す変更を取り込む。逆（GitHub を先に止める）は、配る前に朝が来ると 1 日抜けるので避ける。
+- 戻し方: Azure の関数 `salesAlerts` / `salesAlertsBackup` を「無効」にし、`sales-alerts.yml` に `schedule`（`cron: "0 23 * * 0-4"`）を戻す（この変更を revert）。
+- 確かめ方: Application Insights（`esco-devlop-cron-jw-ai`）で `[8:00] stage0: HTTP status: 200` と `counts:`、最後の `Sales alerts run completed` を見る。会社の休みの日は `skipped` が `company-closure` の件数行になる（受け口の今の動きのまま）。
+
 ## App Settings（値はコードに書かない）
 
 | 名前 | 用途 | 未設定時の挙動 |
