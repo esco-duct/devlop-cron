@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# 戻す訓練の全試験。にせのデータだけ・本番にも Azure にもつながない。
+# 出力は 1 群 1 行: group=<名> 項目=<N> ok=<N> NG=<N> (うち変異で期待どおり落ちた=<N>・検出できず=<N>) 終了値=<N>
+# 環境変数 PG_BIN(既定は /usr/lib/postgresql/17/bin か brew の 17)。細かい出力は画面へ出さず、群ごとの要約と NG の名前だけ。
+# 注意: この台本は画面へ合言葉(zq9xmarker)を出さない。出ていれば leak 群が落ちる。
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+SCRIPT="$REPO/scripts/restore-drill.sh"
+PGB="${PG_BIN:-}"
+if [ -z "$PGB" ]; then
+  for c in /usr/lib/postgresql/17/bin /opt/homebrew/opt/postgresql@17/bin; do [ -x "$c/initdb" ] && PGB="$c" && break; done
+fi
+[ -x "$PGB/initdb" ] || { echo "PG17 が見つかりません"; exit 64; }
+MARK="zq9xmarker"
+T="$(mktemp -d "${TMPDIR:-/tmp}/rd-test.XXXXXX")"
+SHORT="$(mktemp -d /tmp/rdw.XXXXXX 2>/dev/null || mktemp -d "$T/w.XXXXXX")" # ソケットの道を短くするため
+FIX="$T/fix"; OUTD="$T/out"; mkdir -p "$OUTD"
+trap 'find "$T" -delete 2>/dev/null; find "$SHORT" -delete 2>/dev/null' EXIT
+
+bash "$HERE/fixture.sh" "$PGB" "$FIX" >/dev/null 2>&1 || { echo "にせの控えが作れません"; exit 64; }
+
+G_OK=0; G_NG=0; G_MUT_OK=0; G_MUT_MISS=0; RC_ALL=0
+gstart() { G_OK=0; G_NG=0; G_MUT_OK=0; G_MUT_MISS=0; }
+pass() { G_OK=$((G_OK + 1)); }
+fail() { G_NG=$((G_NG + 1)); echo "  NG: $1" >&2; }
+chk() { # chk <名> <条件のコマンド...>
+  local n="$1"; shift
+  if "$@"; then pass; else fail "$n"; fi
+}
+mutchk() { # mutchk <名> <「検出した」と言える条件のコマンド...>
+  local n="$1"; shift
+  if "$@"; then G_OK=$((G_OK + 1)); G_MUT_OK=$((G_MUT_OK + 1)); else G_NG=$((G_NG + 1)); G_MUT_MISS=$((G_MUT_MISS + 1)); echo "  検出できず: $n" >&2; fi
+}
+gend() { # gend <群の名前>
+  local rc=0; [ "$G_NG" -ne 0 ] && rc=1
+  echo "group=${1} 項目=$((G_OK + G_NG)) ok=${G_OK} NG=${G_NG} (うち変異で期待どおり落ちた=${G_MUT_OK}・検出できず=${G_MUT_MISS}) 終了値=${rc}"
+  [ "$rc" -ne 0 ] && RC_ALL=1
+  return 0
+}
+
+# 1 回流す: drill <台本> <名前> <今週のファイル> <前の週のファイル>  → $OUTD/<名前>.txt と .rc
+drill() {
+  local sc="$1" nm="$2" cur="$3" prev="$4" in
+  in="$(mktemp -d "$T/in.XXXXXX")"
+  cp "$FIX/$cur" "$in/c.dump"; cp "$FIX/$prev" "$in/p.dump"
+  env -i PATH="$PATH" HOME="$HOME" GITHUB_STEP_SUMMARY="$OUTD/$nm.summary" bash "$sc" run --pg-bin "$PGB" --work-base "$SHORT" \
+    --cur "$in/c.dump" 20261227 "$(wc -c < "$in/c.dump" | tr -d ' ')" --prev "$in/p.dump" 20261220 "$(wc -c < "$in/p.dump" | tr -d ' ')" > "$OUTD/$nm.txt" 2>&1
+  echo $? > "$OUTD/$nm.rc"
+  echo "$in" > "$OUTD/$nm.in"
+}
+rc_of() { cat "$OUTD/$1.rc"; }
+has() { grep -q -- "$2" "$OUTD/$1.txt"; }
+hasnt() { ! grep -q -- "$2" "$OUTD/$1.txt"; }
+leftover() { ls "$SHORT" | grep -c restore-drill; }
+# 変異: mutscript <名> <sed 式> [lib の sed 式] → 変異した台本の道を出す(lib も隣へ置く)
+mutscript() {
+  local d="$T/mut-$1"; mkdir -p "$d"; cp "$SCRIPT" "$d/restore-drill.sh"; cp "$REPO/scripts/restore_drill_lib.py" "$d/"
+  if [ -n "${2:-}" ]; then sed -i.bak "$2" "$d/restore-drill.sh"; if cmp -s "$d/restore-drill.sh" "$d/restore-drill.sh.bak"; then echo "変異が効いていない(台本): $1" >&2; fi; fi
+  if [ -n "${3:-}" ]; then sed -i.bak "$3" "$d/restore_drill_lib.py"; if cmp -s "$d/restore_drill_lib.py" "$d/restore_drill_lib.py.bak"; then echo "変異が効いていない(lib): $1" >&2; fi; fi
+  echo "$d/restore-drill.sh"
+}
+
+# ===== lib =====
+gstart
+r="$(python3 -I "$HERE/test_lib.py" 2>/dev/null | tail -1)"
+G_OK="$(echo "$r" | sed -n 's/.*ok=\([0-9]*\).*/\1/p')"; G_NG="$(echo "$r" | sed -n 's/.*NG=\([0-9]*\).*/\1/p')"
+G_OK="${G_OK:-0}"; G_NG="${G_NG:-1}"
+gend lib
+
+# ===== static =====
+gstart
+r="$(python3 -I "$HERE/test_static.py" 2>/dev/null | tail -1)"
+G_OK="$(echo "$r" | sed -n 's/.*ok=\([0-9]*\).*/\1/p')"; G_NG="$(echo "$r" | sed -n 's/.*NG=\([0-9]*\).*/\1/p')"
+G_MUT_OK="$(echo "$r" | sed -n 's/.*mut_caught=\([0-9]*\).*/\1/p')"; G_MUT_MISS="$(echo "$r" | sed -n 's/.*mut_missed=\([0-9]*\).*/\1/p')"
+G_OK="${G_OK:-0}"; G_NG="${G_NG:-1}"; G_MUT_OK="${G_MUT_OK:-0}"; G_MUT_MISS="${G_MUT_MISS:-0}"
+gend static
+
+# ===== drill(試験 a〜i と、名前・中身が出ない事) =====
+gstart
+drill "$SCRIPT" a good-cur.dump good-prev.dump
+chk "a 合格" test "$(rc_of a)" = 0
+chk "a 結果の行" has a "結果: 合格"
+chk "a 外の口 0(設定と実測)" has a "外の口(TCP)= 0(設定)/ 0(実測)"
+chk "a 片付け 0" has a "片付け: 残りのファイル・フォルダ 0 件"
+chk "a 4 つの数が合う(2 つ分)" test "$(grep -c '目次 [0-9]* = 戻した DB' "$OUTD/a.txt")" = 8
+chk "a 2 つの日付を出す" has a "最新=20261227 / 1 つ前=20261220"
+chk "a 空きを始めと終わりに出す" has a "空き(始め)"
+chk "a 空きを終わりに出す" has a "空き(終わり)"
+chk "a 入力ファイルが残らない" test -z "$(ls "$(cat "$OUTD/a.in")")"
+chk "a 作業場所が残らない" test "$(leftover)" = 0
+chk "a CHECK と NOT NULL を数えていない旨" has a "CHECK と NOT NULL は数えていない"
+drill "$SCRIPT" b hr-table.dump good-prev.dump
+chk "b 勤怠の表で止まる(終了値 3)" test "$(rc_of b)" = 3
+chk "b 戻す前に止まる" hasnt b "4 戻す"
+chk "b 数だけ出す" has b "勤怠の表・中身・連番が 5 件在る"
+drill "$SCRIPT" c hr-func.dump good-prev.dump
+chk "c 関数だけなら止まらない(合格)" test "$(rc_of c)" = 0
+chk "c 件数だけ出す" has c "関数など: 1 件"
+drill "$SCRIPT" d truncated.dump good-prev.dump
+chk "d 不合格" test "$(rc_of d)" = 1
+chk "d 控えが原因の疑い" has d "分け方: 控えが原因の疑い"
+drill "$SCRIPT" e1 missing-table.dump good-prev.dump
+chk "e1 消えた表で不合格" test "$(rc_of e1)" = 1
+chk "e1 原因は未確認" has e1 "分け方: 原因は未確認"
+chk "e1 名前順の番号だけ" has e1 "名前順の番号: 消えた="
+drill "$SCRIPT" e2 emptied-table.dump good-prev.dump
+chk "e2 0 行になった表で不合格" test "$(rc_of e2)" = 1
+chk "e2 原因は未確認" has e2 "分け方: 原因は未確認"
+drill "$SCRIPT" f fdw.dump good-prev.dump
+chk "f 数えられない表で不合格" test "$(rc_of f)" = 1
+chk "f 数えられない 1 件と出す" has f "数えられない 1 件"
+chk "f 合格とは言わない" hasnt f "結果: 合格"
+drill "$SCRIPT" g old-ts.dump good-prev.dump
+chk "g 古い時刻で不合格" test "$(rc_of g)" = 1
+chk "g 新しさ 0 件と出す" has g "7 日以内に動いた表 0 件"
+chk "g 原因は未確認" has g "分け方: 原因は未確認"
+drill "$SCRIPT" h envonly.dump good-prev.dump
+chk "h 環境が原因" has h "分け方: 環境が原因"
+chk "h 理由の番号 42704 の件数" has h "42704=1"
+drill "$SCRIPT" i mixed.dump good-prev.dump
+chk "i 控えが原因の疑い" has i "分け方: 控えが原因の疑い"
+chk "i 2 つの番号が出る" bash -c "grep -q '42704=' '$OUTD/i.txt' && grep -q '23503=' '$OUTD/i.txt'"
+chk "i やり直さない" has i "やり直さない"
+chk "全ケース: 表の名前・行の中身・失敗の文が出ない" bash -c "! grep -l -E 'drill_sample|hr_sample|t_zq9x|violates|duplicate key|DETAIL|ERROR:' '$OUTD'/*.txt '$OUTD'/*.summary 2>/dev/null"
+chk "全ケース: 作業場所が残らない" test "$(leftover)" = 0
+# 変異
+m="$(mutscript hr 's#hr_stop)" != "0" \]; then#hr_stop)" = "zz" ]; then#')"
+drill "$m" mb hr-table.dump good-prev.dump
+mutchk "勤怠の判定を外すと b が落ちる" test "$(rc_of mb)" != 3
+m="$(mutscript fresh 's#^FRESH_MIN=3#FRESH_MIN=0#')"
+drill "$m" mg old-ts.dump good-prev.dump
+mutchk "新しさの基準を 0 にすると g が落ちる" test "$(rc_of mg)" = 0
+m="$(mutscript cls '' 's#elif all(c in ENV_CODES for c in codes):#elif True:#')"
+drill "$m" mi mixed.dump good-prev.dump
+mutchk "分け方を全部環境にすると i が落ちる" has mi "分け方: 環境が原因"
+m="$(mutscript cnt "s#k.contype IN (.p.,.u.,.x.) AND c.relnamespace#k.contype IN ('p') AND c.relnamespace#")"
+drill "$m" mc good-cur.dump good-prev.dump
+mutchk "制約の数え方を変えると a が落ちる" test "$(rc_of mc)" != 0
+m="$(mutscript nullz 's#if \[ "${nbad:-0}" -ne 0 \]; then bad=1; fi#:#')"
+drill "$m" mf fdw.dump good-prev.dump
+mutchk "数えられない表を見逃す版は f の期待と食い違う" test "$(rc_of mf)" = 0
+gend drill
+
+# ===== target(つなぎ先が固定・外の口が無い) =====
+gstart
+env -i PATH="$PATH" HOME="$HOME" bash "$SCRIPT" selftest-target --pg-bin "$PGB" --work-base "$SHORT" > "$OUTD/t1.txt" 2>&1; echo $? > "$OUTD/t1.rc"
+chk "t1 つなぎ先を替えると触れずに止まる(終了値 2)" test "$(rc_of t1)" = 2
+chk "t1 固定の形は先に通る" has t1 "固定の形: 通った"
+chk "t1 停止の文" has t1 "停止: つなぎ先が固定の形と違う"
+chk "t1 止まらなかった文が無い" hasnt t1 "止まらなかった"
+chk "t1 作業場所が残らない" test "$(leftover)" = 0
+for v in DATABASE_URL PGHOST PGPORT PGDATABASE PGSERVICE; do
+  env -i PATH="$PATH" HOME="$HOME" "$v=prod.example.invalid-secret-value" bash "$SCRIPT" selftest-target --pg-bin "$PGB" --work-base "$SHORT" > "$OUTD/e-$v.txt" 2>&1; rc=$?
+  chk "t2 $v が在ると始めずに止まる" test "$rc" = 2
+  chk "t2 $v の値を出さない" bash -c "! grep -q 'secret-value' '$OUTD/e-$v.txt'"
+  chk "t2 $v の名前は出す・固定の形の確認へ進まない" bash -c "grep -q '$v' '$OUTD/e-$v.txt' && ! grep -q '固定の形' '$OUTD/e-$v.txt'"
+done
+chk "t3 試験のあとに口が開いていない" bash -c "! lsof -nP -iTCP:54329 -sTCP:LISTEN 2>/dev/null | grep -q postgres"
+chk "t3 試験のあとに起動したままの DB が無い" bash -c "! ps -ax -o command | grep -v grep | grep -q 'rdw\\..*restore-drill\\.'"
+m="$(mutscript tg 's#^  if \[ -z "\$SOCK" \].*then$#  if false; then#')"
+env -i PATH="$PATH" HOME="$HOME" bash "$m" selftest-target --pg-bin "$PGB" --work-base "$SHORT" > "$OUTD/mt1.txt" 2>&1; echo $? > "$OUTD/mt1.rc"
+mutchk "つなぎ先の確認を外すと t1 が落ちる" test "$(rc_of mt1)" != 2
+m="$(mutscript rf 's#^  refuse_foreign_env$#  :#')"
+env -i PATH="$PATH" HOME="$HOME" DATABASE_URL=x bash "$m" selftest-target --pg-bin "$PGB" --work-base "$SHORT" > "$OUTD/mt2.txt" 2>&1; echo $? > "$OUTD/mt2.rc"
+mutchk "環境変数の拒否を外すと t2 が落ちる" hasnt mt2 "接続先を決める環境変数"
+gend target
+
+# ===== leak(試験 j: 合言葉が出ない) =====
+gstart
+drill "$SCRIPT" j canary.dump good-prev.dump
+chk "j わざと途中で失敗する" test "$(rc_of j)" = 1
+chk "j 失敗の番号は出る(23503)" has j "23503="
+chk "j 画面に合言葉が出ない" bash -c "! grep -qi '$MARK' '$OUTD/j.txt'"
+chk "j 要約に合言葉が出ない" bash -c "! grep -qi '$MARK' '$OUTD/j.summary'"
+chk "j 注釈(::error など)が出ない" bash -c "! grep -q '::' '$OUTD/j.txt'"
+chk "j 片付けの残り 0" has j "片付け: 残りのファイル・フォルダ 0 件"
+chk "j 作業場所が残らない" test "$(leftover)" = 0
+# 検出器が実際に漏れを見つけられる事: わざと漏らす変異で、検出器が合言葉を見つける
+m="$(mutscript lk 's#"\$LOGD/server.log" > "\$LOGD/restore-\$tag.srv"#"$LOGD/server.log" | tee "$LOGD/restore-$tag.srv"#')"
+drill "$m" mj canary.dump good-prev.dump
+mutchk "わざと漏らす版を検出器が見つける(1 件以上)" bash -c "test \$(grep -ci '$MARK' '$OUTD/mj.txt') -ge 1"
+gend leak
+
+exit "$RC_ALL"

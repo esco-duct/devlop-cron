@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""restore-drill.sh の補助(標準ライブラリだけ)。画面に出してよいのは数と段の名前だけ。
+
+表の名前・行の中身・失敗の文は、この台本のどこにも出さない(違った表は「名前順の何番目」だけ)。
+サブコマンド:
+  toc <目次ファイル>                 hr_ 判定と 4 種の数を key=value で出す
+  sqlstate <サーバーの記録>          理由の番号(5 桁)ごとの件数を code=件数 で出す
+  compare <前の週.tsv> <今週.tsv>    消えた表・空になった表の数と、名前順の番号
+  classify <段> <理由の番号の集まり>  分け方(環境/控え/未確認)を出す
+  pick <一覧.tsv> <出力.kv>           名前と大きさの一覧から、日付の新しい 2 つを選ぶ(名前は出力ファイルへだけ)
+"""
+import re
+import sys
+from collections import Counter
+
+TYPES = sorted([
+    "TABLE DATA", "TABLE ATTACH", "SEQUENCE OWNED BY", "SEQUENCE SET", "FK CONSTRAINT", "INDEX ATTACH",
+    "CONSTRAINT", "INDEX", "TABLE", "SEQUENCE", "FUNCTION", "PROCEDURE", "TYPE", "VIEW", "MATERIALIZED VIEW",
+    "MATERIALIZED VIEW DATA", "FOREIGN TABLE", "DEFAULT ACL", "DEFAULT", "ACL", "COMMENT", "EXTENSION", "SCHEMA",
+    "TRIGGER", "POLICY", "RULE", "AGGREGATE", "DOMAIN", "OPERATOR", "COLLATION", "CONVERSION", "SERVER",
+    "FOREIGN DATA WRAPPER", "USER MAPPING", "PUBLICATION", "SUBSCRIPTION", "STATISTICS", "EVENT TRIGGER",
+    "CHECK CONSTRAINT", "ROW SECURITY", "SECURITY LABEL", "LARGE OBJECT", "BLOB", "TEXT SEARCH CONFIGURATION",
+    "TEXT SEARCH DICTIONARY", "TEXT SEARCH PARSER", "TEXT SEARCH TEMPLATE", "CAST", "TRANSFORM", "LANGUAGE",
+    "ACCESS METHOD", "OPERATOR CLASS", "OPERATOR FAMILY", "SHELL TYPE", "ENCODING", "STDSTRINGS", "SEARCHPATH",
+    "TABLESPACE", "PUBLICATION TABLE", "PUBLICATION TABLES IN SCHEMA", "INDEX ATTACH",
+], key=lambda t: -len(t))
+HR_STOP_TYPES = {"TABLE", "TABLE DATA", "SEQUENCE", "SEQUENCE SET", "SEQUENCE OWNED BY"}
+LINE = re.compile(r"^\d+; \d+ \d+ (.+)$")
+ENV_CODES = {"42704", "58P01", "0A000", "53100"}
+
+
+def parse_toc(path):
+    rows = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            if raw.startswith(";"):
+                continue
+            m = LINE.match(raw.rstrip("\n"))
+            if not m:
+                continue
+            rest = m.group(1)
+            typ = next((t for t in TYPES if rest.startswith(t + " ")), None)
+            if typ is None:
+                continue
+            fields = rest[len(typ) + 1:].split(" ")
+            name = fields[1] if len(fields) > 1 else ""
+            rows.append((typ, name))
+    return rows
+
+
+def cmd_toc(path):
+    rows = parse_toc(path)
+    if not rows:
+        print("readable=0")
+        return 3
+    hr_stop = sum(1 for t, n in rows if t in HR_STOP_TYPES and n.startswith("hr_"))
+    hr_other = sum(1 for t, n in rows if t not in HR_STOP_TYPES and n.startswith("hr_"))
+    c = Counter(t for t, _ in rows)
+    print("readable=1")
+    print("hr_stop=%d" % hr_stop)
+    print("hr_other=%d" % hr_other)
+    print("tables=%d" % c["TABLE"])
+    print("constraints=%d" % c["CONSTRAINT"])
+    print("indexes=%d" % c["INDEX"])
+    print("fks=%d" % c["FK CONSTRAINT"])
+    return 0
+
+
+SQLSTATE = re.compile(r"^([0-9A-Z]{5}) (ERROR|FATAL|PANIC|WARNING):")
+
+
+def cmd_sqlstate(path):
+    c = Counter()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = SQLSTATE.match(line)
+                if m:
+                    c[(m.group(1), m.group(2))] += 1
+    except OSError:
+        pass
+    errs = sum(v for (code, lvl), v in c.items() if lvl != "WARNING")
+    warns = sum(v for (code, lvl), v in c.items() if lvl == "WARNING")
+    print("errors=%d" % errs)
+    print("warnings=%d" % warns)
+    byc = Counter()
+    for (code, lvl), v in c.items():
+        if lvl != "WARNING":
+            byc[code] += v
+    for code in sorted(byc):
+        print("code_%s=%d" % (code, byc[code]))
+    return 0
+
+
+def read_tsv(path):
+    out = {}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            name, _, n = line.partition("\t")
+            out[name] = None if n in ("", "\\N") else int(n)
+    return out
+
+
+def cmd_compare(prev_path, cur_path):
+    prev, cur = read_tsv(prev_path), read_tsv(cur_path)
+    names = sorted(set(prev) | set(cur))
+    rank = {n: i + 1 for i, n in enumerate(names)}
+    missing = sorted(rank[n] for n in prev if n not in cur)
+    emptied = sorted(rank[n] for n in prev if n in cur and (prev[n] or 0) > 0 and cur[n] == 0)
+    print("missing=%d" % len(missing))
+    print("emptied=%d" % len(emptied))
+    print("missing_rank=%s" % ",".join(map(str, missing)))
+    print("emptied_rank=%s" % ",".join(map(str, emptied)))
+    return 0
+
+
+def cmd_classify(stage, codes):
+    codes = [c for c in codes.split(",") if c]
+    if stage == "toc":
+        print("class=suspect")
+    elif stage == "size":
+        print("class=env")
+    elif stage == "restore":
+        if not codes:
+            print("class=suspect")
+        elif all(c in ENV_CODES for c in codes):
+            print("class=env")
+        else:
+            print("class=suspect")
+    else:
+        print("class=unknown")
+    return 0
+
+
+NAME_DATE = re.compile(r"-(\d{8})\.dump$")
+
+
+def cmd_pick(list_path, out_path):
+    """一覧(名前<TAB>大きさ)から日付(ファイル名の YYYYMMDD)が新しい 2 つ。2 つ無ければ止める。名前は画面に出さない。"""
+    by_date = {}
+    with open(list_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            name, _, size = line.rstrip("\n").partition("\t")
+            m = NAME_DATE.search(name)
+            if m and size.isdigit():
+                by_date.setdefault(m.group(1), (name, size))
+    dates = sorted(by_date, reverse=True)
+    print("found=%d" % len(dates))
+    if len(dates) < 2:
+        return 4
+    with open(out_path, "w", encoding="utf-8") as o:
+        for tag, d in (("cur", dates[0]), ("prev", dates[1])):
+            o.write("%s_name=%s\n%s_date=%s\n%s_size=%s\n" % (tag, by_date[d][0], tag, d, tag, by_date[d][1]))
+    print("cur_date=%s" % dates[0])
+    print("prev_date=%s" % dates[1])
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2:
+        return 64
+    cmd = argv[1]
+    if cmd == "toc" and len(argv) == 3:
+        return cmd_toc(argv[2])
+    if cmd == "sqlstate" and len(argv) == 3:
+        return cmd_sqlstate(argv[2])
+    if cmd == "compare" and len(argv) == 4:
+        return cmd_compare(argv[2], argv[3])
+    if cmd == "pick" and len(argv) == 4:
+        return cmd_pick(argv[2], argv[3])
+    if cmd == "classify" and len(argv) == 4:
+        return cmd_classify(argv[2], argv[3])
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

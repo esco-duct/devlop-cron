@@ -1,0 +1,87 @@
+"""restore_drill_lib.py の単体試験(にせのデータだけ)。最後の行に 'RESULT ok=N NG=N' を出す。"""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+LIB = os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "restore_drill_lib.py")
+
+
+def run(*args):
+    p = subprocess.run([sys.executable, "-I", LIB, *args], capture_output=True, text=True)
+    return p.returncode, dict(l.split("=", 1) for l in p.stdout.splitlines() if "=" in l)
+
+
+TOC = """;
+; Archive created at 2026-12-27
+1; 1259 1 TABLE public drill_a x
+2; 1259 2 TABLE public hr_sample_one x
+3; 0 0 TABLE DATA public hr_sample_one x
+4; 1259 3 SEQUENCE public hr_sample_one_id_seq x
+5; 1255 4 FUNCTION public hr_sample_fn() x
+6; 2606 5 CONSTRAINT public drill_a drill_a_pkey x
+7; 1259 6 INDEX public drill_a_idx x
+8; 2606 7 FK CONSTRAINT public drill_b drill_b_fk x
+"""
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="rdl.")
+
+    def f(self, name, text):
+        p = os.path.join(self.d, name)
+        with open(p, "w") as fh:
+            fh.write(text)
+        return p
+
+    def test_toc_hr(self):
+        rc, kv = run("toc", self.f("t", TOC))
+        self.assertEqual((rc, kv["readable"], kv["hr_stop"], kv["hr_other"]), (0, "1", "3", "1"))
+        self.assertEqual((kv["tables"], kv["constraints"], kv["indexes"], kv["fks"]), ("2", "1", "1", "1"))
+
+    def test_toc_only_function(self):
+        rc, kv = run("toc", self.f("t", "1; 1259 1 TABLE public a x\n2; 1255 4 FUNCTION public hr_sample_fn() x\n"))
+        self.assertEqual((kv["hr_stop"], kv["hr_other"]), ("0", "1"))
+
+    def test_toc_unreadable(self):
+        rc, kv = run("toc", self.f("t", "garbage\n"))
+        self.assertEqual((rc, kv["readable"]), (3, "0"))
+
+    def test_sqlstate(self):
+        rc, kv = run("sqlstate", self.f("s", "42704 ERROR:  x\n42704 ERROR:  y\n23503 ERROR:  z\n00000 LOG:  q\n01000 WARNING:  w\n"))
+        self.assertEqual((kv["errors"], kv["warnings"], kv["code_42704"], kv["code_23503"]), ("3", "1", "2", "1"))
+
+    def test_compare(self):
+        rc, kv = run("compare", self.f("p", "a\t3\nb\t2\nc\t5\n"), self.f("c", "a\t3\nc\t0\n"))
+        self.assertEqual((kv["missing"], kv["emptied"], kv["missing_rank"], kv["emptied_rank"]), ("1", "1", "2", "3"))
+
+    def test_compare_null_never_zero(self):
+        rc, kv = run("compare", self.f("p", "a\t3\n"), self.f("c", "a\t\\N\n"))
+        self.assertEqual(kv["emptied"], "0")  # 数えられない表を「0 行」とは扱わない(別に不合格にする)
+
+    def test_classify(self):
+        self.assertEqual(run("classify", "restore", "42704,58P01")[1]["class"], "env")
+        self.assertEqual(run("classify", "restore", "42704,23503")[1]["class"], "suspect")
+        self.assertEqual(run("classify", "restore", "XX999")[1]["class"], "suspect")
+        self.assertEqual(run("classify", "restore", "")[1]["class"], "suspect")
+        self.assertEqual(run("classify", "restore", "22P02")[1]["class"], "suspect")
+
+    def test_pick(self):
+        out = os.path.join(self.d, "o")
+        rc, kv = run("pick", self.f("l", "x-20261220.dump\t10\nx-20261227.dump\t20\nx-20261213.dump\t5\nnote.txt\t1\n"), out)
+        self.assertEqual((rc, kv["cur_date"], kv["prev_date"]), (0, "20261227", "20261220"))
+        self.assertNotIn("x-2026", subprocess.run([sys.executable, "-I", LIB, "pick", self.f("l2", "x-20261220.dump\t10\nx-20261227.dump\t20\n"), out], capture_output=True, text=True).stdout)
+
+    def test_pick_needs_two(self):
+        rc, kv = run("pick", self.f("l", "x-20261227.dump\t20\nx-20261227.dump\t20\n"), os.path.join(self.d, "o"))
+        self.assertEqual((rc, kv["found"]), (4, "1"))
+
+
+if __name__ == "__main__":
+    r = unittest.main(exit=False, verbosity=0, argv=["x"]).result
+    n = r.testsRun
+    bad = len(r.failures) + len(r.errors)
+    print("RESULT ok=%d NG=%d" % (n - bad, bad))
+    sys.exit(1 if bad else 0)

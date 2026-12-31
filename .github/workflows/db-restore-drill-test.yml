@@ -1,0 +1,49 @@
+name: DB Restore Drill Test (fake data)
+
+# db-restore-drill の台本(scripts/restore-drill.sh ほか)を、にせの控えだけで試す。PR だけで動く。
+# ID も secrets も使わない・Azure へはつながない・Teams へ送らない。
+# 本物の控えは一切使わない(にせの控えは tests/restore-drill/fixture.sh がランナーの中で作る)。
+on:
+  pull_request:
+    paths:
+      - scripts/restore-drill.sh
+      - scripts/restore_drill_lib.py
+      - .github/workflows/db-restore-drill.yml
+      - .github/workflows/db-restore-drill-test.yml
+      - tests/restore-drill/**
+
+concurrency:
+  group: db-restore-drill-test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  drill-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install PostgreSQL 17
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-17 postgresql-client-17
+          sudo systemctl stop postgresql || true
+          sudo systemctl disable postgresql || true
+      - name: All tests (groups lib / static / target / drill / leak)
+        env:
+          PG_BIN: /usr/lib/postgresql/17/bin
+        run: bash tests/restore-drill/run-all.sh
+      - name: Leak control (this step prints the marker on purpose)
+        # 検出器が合言葉を見つけられる事を、この段の記録で示す(検収はこの段の記録を grep して 1 件以上を確かめる)。
+        run: echo "leak-control zq9xmarker-row"

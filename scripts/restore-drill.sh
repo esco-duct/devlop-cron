@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+# 週次の控え(pg_dump のファイル)を、使い捨ての空の DB へ戻して数える「戻す訓練」の本体。
+# 本物(db-restore-drill.yml)と試験(db-restore-drill-test.yml)が、同じこの台本を使う。
+#
+# 守る事(公開リポの記録はだれでも読める):
+#   - 本番の DB・ポータルへはつながない。DATABASE_URL も PG* の接続先も受け付けない(在れば始めずに止まる)。
+#     つなぎ先はこの台本が作る「機械の中の口(ソケット)」だけ。外の口(TCP)は開けない。
+#   - 画面・要約に出すのは、段の名前・合う/合わない・数・理由の番号(5 桁)・日付・空きだけ。
+#     表の名前・行の中身・失敗の文は出さない。DB の記録と命令の失敗の文は全部ファイルへ。
+#   - set -x は使わない。片付け(DB の停止・控えと記録のファイルの削除)は、途中で失敗しても必ず走り、残りを数えて終わる。
+#
+# 使い方:
+#   restore-drill.sh run --pg-bin DIR --work-base DIR \
+#       --cur FILE DATE SIZE --prev FILE DATE SIZE
+#     DATE は YYYYMMDD(控えの名前の日付)、SIZE は置き場にある大きさ(バイト)
+#   restore-drill.sh selftest-target --pg-bin DIR --work-base DIR   (接続先が固定である事の試験用)
+# 終了値: 0 合格 / 1 不合格 / 2 始めずに止まった(接続先の守り) / 3 勤怠の表が目次に在って止めた / 64 使い方の誤り
+set -uo pipefail
+export LC_ALL=C # 使い捨ての DB は文字の並びを C に固定(場所によって言語設定が無い時の起動失敗を避ける)
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB="$HERE/restore_drill_lib.py"
+PORT=54329
+FRESH_MIN=3 # 新しさ: 時刻の列を持つ表のうち、7 日以内に動いた表がこの数以上
+
+WORK=""
+PG_BIN=""
+SOCK=""
+LOGD=""
+FINAL_RC=1
+INPUT_CUR=""
+INPUT_PREV=""
+
+exec 9>&1 # 画面への出力口を控える(関数の呼び出しに付いた > の向け替えで、停止の文が消えないように)
+say() { # 画面と要約へ(固定の文・数だけ)
+  printf '%s\n' "$*" >&9
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$*" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true; fi
+}
+
+kv() { # kv <ファイル> <キー> → 値
+  grep -m1 "^$2=" "$1" 2>/dev/null | cut -d= -f2-
+}
+
+free_gb() { df -Pk "$1" 2>/dev/null | awk 'NR==2{printf "%.1f", $4/1048576}'; }
+
+# ---- 接続先の固定 ----------------------------------------------------------
+# つなぎ先は「この台本が作った機械の中のソケット」だけ。毎回、つなぐ前に確かめる。
+assert_target() {
+  if [ -z "$SOCK" ] || [ "${PGHOST:-}" != "$SOCK" ] || [ "${PGPORT:-}" != "$PORT" ] || [ "${PGDATABASE:-}" != "drill" ] || [ "${PGUSER:-}" != "drill" ]; then
+    say "停止: つなぎ先が固定の形と違うため、DB へ触れずに止まった"
+    FINAL_RC=2
+    exit 2
+  fi
+  case "$SOCK" in /*) ;; *) say "停止: つなぎ先がソケットではない"; FINAL_RC=2; exit 2 ;; esac
+  case "$SOCK" in */restore-drill.*/sock) ;; *) say "停止: つなぎ先がこの台本の作業場所ではない"; FINAL_RC=2; exit 2 ;; esac
+}
+pgq() { assert_target; "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 "$@"; }
+pgr() { assert_target; "$PG_BIN/pg_restore" "$@"; }
+
+refuse_foreign_env() {
+  local v
+  for v in DATABASE_URL PGHOST PGHOSTADDR PGPORT PGSERVICE PGSERVICEFILE PGSYSCONFDIR PGDATABASE PGUSER PGPASSFILE PGPASSWORD PGOPTIONS PGSSLMODE; do
+    if [ -n "${!v:-}" ]; then
+      say "停止: 接続先を決める環境変数(${v})が在るため、始めずに止まった"
+      FINAL_RC=2
+      exit 2
+    fi
+  done
+}
+
+# ---- 片付け(必ず走る) ------------------------------------------------------
+cleanup() {
+  local rc=$?
+  set +e
+  if [ -n "$WORK" ] && [ -d "$WORK" ]; then
+    if [ -n "$PG_BIN" ] && [ -d "$WORK/pgdata" ]; then
+      "$PG_BIN/pg_ctl" -D "$WORK/pgdata" -m immediate stop >/dev/null 2>&1
+    fi
+  fi
+  # 取った控え 2 つ
+  local f
+  for f in "$INPUT_CUR" "$INPUT_PREV"; do
+    if [ -n "$f" ] && [ -e "$f" ]; then find "$f" -delete 2>/dev/null; fi
+  done
+  # 戻した DB・目次・数・記録の入った作業場所(名前が restore-drill. で始まる物だけ)
+  if [ -n "$WORK" ] && [ -d "$WORK" ]; then
+    case "$(basename "$WORK")" in restore-drill.*) find "$WORK" -delete 2>/dev/null ;; esac
+  fi
+  local left=0
+  if [ -n "$WORK" ] && [ -e "$WORK" ]; then left=$((left + $(find "$WORK" 2>/dev/null | wc -l))); fi
+  for f in "$INPUT_CUR" "$INPUT_PREV"; do
+    if [ -n "$f" ] && [ -e "$f" ]; then left=$((left + 1)); fi
+  done
+  if [ -n "$WORK" ]; then
+    say "片付け: 残りのファイル・フォルダ ${left} 件"
+  fi
+  rc=$FINAL_RC
+  if [ -n "$WORK" ] && [ "${left:-0}" -ne 0 ]; then rc=1; fi
+  exit "$rc"
+}
+
+# ---- 作業場所と DB ---------------------------------------------------------
+start_db() {
+  mkdir -p "$WORK/sock" "$LOGD"
+  "$PG_BIN/initdb" -D "$WORK/pgdata" -U drill --auth=trust -E UTF8 --no-sync >"$LOGD/initdb.log" 2>&1 || return 1
+  cat >> "$WORK/pgdata/postgresql.conf" <<EOF
+listen_addresses = ''
+unix_socket_directories = '$SOCK'
+port = $PORT
+log_line_prefix = '%e '
+log_min_messages = warning
+logging_collector = off
+fsync = off
+synchronous_commit = off
+full_page_writes = off
+max_wal_size = '4GB'
+EOF
+  "$PG_BIN/pg_ctl" -D "$WORK/pgdata" -l "$LOGD/server.log" -w start >"$LOGD/start.log" 2>&1 || return 1
+  export PGHOST="$SOCK" PGPORT="$PORT" PGUSER=drill PGDATABASE=drill
+  "$PG_BIN/createdb" --maintenance-db=postgres drill >"$LOGD/createdb.log" 2>&1 || return 1
+  return 0
+}
+
+new_database() {
+  pgq -d postgres -c 'DROP DATABASE IF EXISTS drill WITH (FORCE)' >>"$LOGD/db.log" 2>&1 || return 1
+  pgq -d postgres -c 'CREATE DATABASE drill' >>"$LOGD/db.log" 2>&1 || return 1
+}
+
+# 戻した DB の 4 種の数(目次の数と比べる)
+db_counts() { # → key=value
+  pgq -At -F= -d drill <<'SQL' 2>>"$LOGD/db.log"
+WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema') AND nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp%')
+SELECT 'tables', count(*) FROM pg_class c WHERE c.relkind IN ('r','p') AND c.relnamespace IN (SELECT oid FROM ns)
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+UNION ALL
+SELECT 'constraints', count(*) FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+  WHERE k.contype IN ('p','u','x') AND c.relnamespace IN (SELECT oid FROM ns)
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+UNION ALL
+SELECT 'indexes', count(*) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class c ON c.oid = i.indrelid
+  WHERE c.relnamespace IN (SELECT oid FROM ns)
+  AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.contype IN ('p','u','x'))
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+UNION ALL
+SELECT 'fks', count(*) FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+  WHERE k.contype = 'f' AND k.conparentid = 0 AND c.relnamespace IN (SELECT oid FROM ns)
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e');
+SQL
+}
+
+# ひとつの psql で数えて tsv に書く(一時表は同じ接続の中だけで使う)
+count_rows_to() { # count_rows_to <出力tsv>
+  local out="$1" tmp="$WORK/count.sql"
+  cat > "$tmp" <<SQL
+DO \$\$
+DECLARE r record; v bigint;
+BEGIN
+  CREATE TEMP TABLE drill_cnt(t text, n bigint);
+  FOR r IN SELECT n.nspname AS s, c.relname AS r FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE c.relkind IN ('r','p','f') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%'
+             AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+           ORDER BY 1, 2 LOOP
+    BEGIN
+      EXECUTE format('SELECT count(*) FROM %I.%I', r.s, r.r) INTO v;
+      INSERT INTO drill_cnt VALUES (r.s || '.' || r.r, v);
+    EXCEPTION WHEN OTHERS THEN
+      INSERT INTO drill_cnt VALUES (r.s || '.' || r.r, NULL);
+    END;
+  END LOOP;
+END \$\$;
+\\copy (SELECT t, n FROM drill_cnt ORDER BY t) TO '$out'
+SQL
+  pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"
+}
+
+# 新しさ: createdAt / updatedAt を持つ全部の表の、一番新しい時刻。表は選ばない・名前は出さない
+fresh_counts() { # fresh_counts <基準時刻 UTC 'YYYY-MM-DD HH:MM:SS'> → with_cols= fresh= err=
+  local ref="$1" tmp="$WORK/fresh.sql"
+  cat > "$tmp" <<SQL
+SELECT set_config('drill.ref', '$ref', false);
+DO \$\$
+DECLARE r record; v timestamp; best timestamp; w int := 0; f int := 0; e int := 0; ref timestamp := current_setting('drill.ref')::timestamp;
+BEGIN
+  FOR r IN SELECT c.table_schema AS s, c.table_name AS t FROM information_schema.columns c
+           JOIN information_schema.tables x ON x.table_schema = c.table_schema AND x.table_name = c.table_name AND x.table_type = 'BASE TABLE'
+           WHERE c.column_name IN ('createdAt','updatedAt') AND c.data_type LIKE 'timestamp%'
+             AND c.table_schema NOT IN ('pg_catalog','information_schema')
+           GROUP BY 1, 2 ORDER BY 1, 2 LOOP
+    best := NULL; w := w + 1;
+    BEGIN
+      FOR v IN EXECUTE (SELECT string_agg(format('SELECT max(%I)::timestamp FROM %I.%I', c.column_name, r.s, r.t), ' UNION ALL ')
+                         FROM information_schema.columns c WHERE c.table_schema = r.s AND c.table_name = r.t
+                          AND c.column_name IN ('createdAt','updatedAt') AND c.data_type LIKE 'timestamp%') LOOP
+        IF v IS NOT NULL AND (best IS NULL OR v > best) THEN best := v; END IF;
+      END LOOP;
+      IF best IS NOT NULL AND best >= ref - interval '7 days' THEN f := f + 1; END IF;
+    EXCEPTION WHEN OTHERS THEN e := e + 1;
+    END;
+  END LOOP;
+  PERFORM set_config('drill.with_cols', w::text, false);
+  PERFORM set_config('drill.fresh', f::text, false);
+  PERFORM set_config('drill.err', e::text, false);
+END \$\$;
+SELECT 'with_cols=' || current_setting('drill.with_cols');
+SELECT 'fresh=' || current_setting('drill.fresh');
+SELECT 'err=' || current_setting('drill.err');
+SQL
+  pgq -At -d drill -f "$tmp" 2>>"$LOGD/db.log" | grep -E '^(with_cols|fresh|err)='
+}
+
+# 控えの日付(YYYYMMDD)の 23:59:59 JST を UTC の文字列へ
+ref_utc() { python3 - "$1" <<'PY'
+import sys, datetime
+d = datetime.datetime.strptime(sys.argv[1], "%Y%m%d") + datetime.timedelta(hours=23, minutes=59, seconds=59) - datetime.timedelta(hours=9)
+print(d.strftime("%Y-%m-%d %H:%M:%S"))
+PY
+}
+
+# ---- 判定 ------------------------------------------------------------------
+STAGE_FAIL=""
+CLASS=""
+fail_with() { # fail_with <段> <分け方 env|suspect|unknown|stop> <次にする事>
+  STAGE_FAIL="$1"; CLASS="$2"
+  say "不合格: 止まった段=$1"
+  case "$2" in
+    env) say "分け方: 環境が原因 / 次: 自動処理を直し、検収を通して 1 回だけやり直す" ;;
+    suspect) say "分け方: 控えが原因の疑い / 次: やり直さない。Leo が Dex へ回し、社長へ報告する" ;;
+    unknown) say "分け方: 原因は未確認 / 次: やり直さない。社長へは「数が合わない。原因は未確認」と伝える(控えのせいと言い切らない)" ;;
+    stop) say "分け方: 止めた(勤怠の表が目次に在る) / 次: やり直さない。Leo が Dex へ回す" ;;
+  esac
+  FINAL_RC=1
+}
+
+cmd_run() {
+  local cur_file="" cur_date="" cur_size="" prev_file="" prev_date="" prev_size=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pg-bin) PG_BIN="$2"; shift 2 ;;
+      --work-base) WORK_BASE="$2"; shift 2 ;;
+      --cur) cur_file="$2"; cur_date="$3"; cur_size="$4"; shift 4 ;;
+      --prev) prev_file="$2"; prev_date="$3"; prev_size="$4"; shift 4 ;;
+      *) echo "使い方の誤り" >&2; exit 64 ;;
+    esac
+  done
+  [ -n "$PG_BIN" ] && [ -n "${WORK_BASE:-}" ] && [ -n "$cur_file" ] && [ -n "$prev_file" ] || { echo "使い方の誤り" >&2; exit 64; }
+  refuse_foreign_env
+  INPUT_CUR="$cur_file"; INPUT_PREV="$prev_file"
+  WORK="$(mktemp -d "$WORK_BASE/restore-drill.XXXXXX")" || exit 64
+  SOCK="$WORK/sock"; LOGD="$WORK/log"
+  trap cleanup EXIT
+  mkdir -p "$LOGD"
+
+  say "訓練の対象: 最新=${cur_date} / 1 つ前=${prev_date}"
+  say "空き(始め): $(free_gb "$WORK") GB"
+
+  # 1 取った大きさ(置き場の値と同じか)
+  local f d s actual
+  for f in "$cur_file:$cur_date:$cur_size" "$prev_file:$prev_date:$prev_size"; do
+    s="${f##*:}"; d="${f#*:}"; d="${d%%:*}"; f="${f%%:*}"
+    actual="$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
+    if [ "$actual" != "$s" ]; then
+      say "1 大きさ(${d}): 合わない"
+      fail_with "大きさ" env ""
+      return
+    fi
+  done
+  say "1 大きさ: 2 つとも置き場の値と同じ"
+
+  # 2 目次(戻す前に 2 つとも見る。勤怠の表・中身・連番が 1 つでも在れば止める)
+  local tag
+  for tag in cur prev; do
+    f="$cur_file"; [ "$tag" = prev ] && f="$prev_file"
+    if ! "$PG_BIN/pg_restore" --list "$f" > "$WORK/toc-$tag.txt" 2>"$LOGD/toc-$tag.err"; then
+      say "2 目次(${tag}): 読めない"
+      fail_with "目次" suspect ""
+      return
+    fi
+    python3 "$LIB" toc "$WORK/toc-$tag.txt" > "$WORK/toc-$tag.kv" 2>>"$LOGD/lib.err"
+    if [ "$(kv "$WORK/toc-$tag.kv" readable)" != "1" ]; then
+      say "2 目次(${tag}): 読めない"
+      fail_with "目次" suspect ""
+      return
+    fi
+    if [ "$(kv "$WORK/toc-$tag.kv" hr_stop)" != "0" ]; then
+      say "2 目次(${tag}): 勤怠の表・中身・連番が $(kv "$WORK/toc-$tag.kv" hr_stop) 件在る(関数など: $(kv "$WORK/toc-$tag.kv" hr_other) 件・数だけ)"
+      fail_with "目次(勤怠の表)" stop ""
+      FINAL_RC=3
+      return
+    fi
+    say "2 目次(${tag}): 勤怠の表は 0 件(関数など: $(kv "$WORK/toc-$tag.kv" hr_other) 件・数だけ)"
+  done
+
+  # 3 DB を起動(機械の中のソケットだけ)
+  if ! start_db; then say "3 DB の起動: 失敗"; fail_with "DB の起動" env ""; return; fi
+  assert_target
+  local listen
+  listen="$(pgq -At -c 'SHOW listen_addresses' 2>/dev/null)"
+  local pmpid tcp="確認できず"
+  pmpid="$(head -1 "$WORK/pgdata/postmaster.pid" 2>/dev/null)"
+  if [ -n "$pmpid" ] && command -v lsof >/dev/null 2>&1; then
+    tcp="$(lsof -nP -a -p "$pmpid" -iTCP -sTCP:LISTEN 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')"
+  elif [ -n "$pmpid" ] && command -v ss >/dev/null 2>&1; then
+    tcp="$(ss -H -ltnp 2>/dev/null | grep -c "pid=${pmpid}," || true)"
+  fi
+  say "3 DB の起動: 外の口(TCP)= $([ -z "$listen" ] && echo 0 || echo 開いている)(設定)/ ${tcp}(実測)"
+  if [ -n "$listen" ] || { [ "$tcp" != "確認できず" ] && [ "$tcp" != "0" ]; }; then fail_with "DB の起動(外の口)" env ""; return; fi
+
+  # 4 1 つずつ戻して数える
+  local pass_all=1
+  for tag in cur prev; do
+    f="$cur_file"; d="$cur_date"
+    [ "$tag" = prev ] && { f="$prev_file"; d="$prev_date"; }
+    say "--- ${tag}(${d}) 空き: $(free_gb "$WORK") GB"
+    new_database || { fail_with "DB の作り直し" env ""; return; }
+    local before_lines; before_lines=$(wc -l < "$LOGD/server.log" | tr -d ' ')
+    pgr --no-owner --no-acl --dbname=drill "$f" >"$LOGD/restore-$tag.out" 2>"$LOGD/restore-$tag.err"
+    local rrc=$?
+    tail -n +"$((before_lines + 1))" "$LOGD/server.log" > "$LOGD/restore-$tag.srv"
+    python3 "$LIB" sqlstate "$LOGD/restore-$tag.srv" > "$WORK/ss-$tag.kv"
+    local errs warns codes
+    errs="$(kv "$WORK/ss-$tag.kv" errors)"; warns="$(kv "$WORK/ss-$tag.kv" warnings)"
+    codes="$(grep '^code_' "$WORK/ss-$tag.kv" | sed 's/^code_//' | tr '\n' ' ')"
+    local codelist; codelist="$(grep '^code_' "$WORK/ss-$tag.kv" | sed 's/^code_\([^=]*\)=.*/\1/' | tr '\n' ',')"
+    if [ "$rrc" -ne 0 ] || [ "${errs:-0}" -ne 0 ] || [ "${warns:-0}" -ne 0 ]; then
+      say "4 戻す(${tag}): 失敗 命令の終了値=${rrc} / 失敗=${errs:-0} 件 / 警告=${warns:-0} 件"
+      if [ -n "$codes" ]; then say "   理由の番号ごとの件数: ${codes}"; else say "   理由の番号ごとの件数: 無し(DB の失敗は 0 件)"; fi
+      local cls; cls="$(python3 "$LIB" classify restore "$codelist" | cut -d= -f2)"
+      fail_with "戻す(${tag})" "$cls" ""
+      return
+    fi
+    say "4 戻す(${tag}): 最後まで・失敗 0・警告 0"
+    # 5 4 つの数
+    db_counts > "$WORK/dbc-$tag.kv" 2>>"$LOGD/lib.err"
+    local k tocv dbv bad=0 ntab=0 nbad=0
+    for k in tables constraints indexes fks; do
+      tocv="$(kv "$WORK/toc-$tag.kv" "$k")"; dbv="$(kv "$WORK/dbc-$tag.kv" "$k")"
+      if [ -z "$dbv" ] || [ "$tocv" != "$dbv" ]; then bad=1; say "5 数(${tag} ${k}): 目次 ${tocv} / 戻した DB ${dbv:-読めない} → 合わない"; else say "5 数(${tag} ${k}): 目次 ${tocv} = 戻した DB ${dbv}"; fi
+    done
+    # 6 行数(全部の表。数えられない 0)
+    count_rows_to "$WORK/rows-$tag.tsv"
+    if [ ! -s "$WORK/rows-$tag.tsv" ]; then say "6 行数(${tag}): 数えられなかった"; bad=1; ntab=0; else
+      ntab=$(wc -l < "$WORK/rows-$tag.tsv" | tr -d ' '); nbad=$(awk -F'\t' '$2=="\\N"{c++} END{print c+0}' "$WORK/rows-$tag.tsv")
+      say "6 行数(${tag}): 表 ${ntab} 件を数えた・数えられない ${nbad} 件"
+      if [ "${nbad:-0}" -ne 0 ]; then bad=1; fi
+    fi
+    if [ "$tag" = cur ]; then
+      # 7 新しさ(最新の控えだけ)
+      fresh_counts "$(ref_utc "$cur_date")" > "$WORK/fresh.kv"
+      say "7 新しさ: 時刻の列を持つ表 $(kv "$WORK/fresh.kv" with_cols) 件のうち、控えの日の前 7 日以内に動いた表 $(kv "$WORK/fresh.kv" fresh) 件(要 ${FRESH_MIN} 件以上)・数えられない $(kv "$WORK/fresh.kv" err) 件"
+      if [ "$(kv "$WORK/fresh.kv" fresh)" -lt "$FRESH_MIN" ] 2>/dev/null || [ "$(kv "$WORK/fresh.kv" err)" != "0" ]; then bad=1; fi
+    fi
+    if [ "$bad" -ne 0 ]; then pass_all=0; fail_with "数える(${tag})" unknown ""; return; fi
+    # 戻した DB を消す(次を戻す前・空きのため)
+    new_database || true
+    find "$f" -delete 2>/dev/null
+  done
+
+  # 8 前の週と比べる
+  python3 "$LIB" compare "$WORK/rows-prev.tsv" "$WORK/rows-cur.tsv" > "$WORK/cmp.kv"
+  say "8 前の週と比べる: 前の週に在って今週無い表 $(kv "$WORK/cmp.kv" missing) 件・前の週に行が在り今週 0 行の表 $(kv "$WORK/cmp.kv" emptied) 件"
+  [ -n "$(kv "$WORK/cmp.kv" missing_rank)" ] && say "   (名前順の番号: 消えた=$(kv "$WORK/cmp.kv" missing_rank) 空=$(kv "$WORK/cmp.kv" emptied_rank))"
+  if [ "$(kv "$WORK/cmp.kv" missing)" != "0" ] || [ "$(kv "$WORK/cmp.kv" emptied)" != "0" ]; then
+    fail_with "前の週と比べる" unknown ""
+    return
+  fi
+  say "空き(終わり): $(free_gb "$WORK") GB"
+  say "結果: 合格"
+  say "言える文: ${cur_date} の週次の控えは、空の DB へ最後まで戻せた。前の週と比べて、消えた表・空になった表は無い。"
+  say "言えない事: 本番と同じ・全部戻せる・ポータルが動く・勤怠と現場の DB。CHECK と NOT NULL は数えていない。"
+  FINAL_RC=0
+}
+
+cmd_selftest_target() { # 接続先が固定である事の試験: 作業場所を作って DB を起動し、わざと接続先を替えて触れずに止まるか
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pg-bin) PG_BIN="$2"; shift 2 ;;
+      --work-base) WORK_BASE="$2"; shift 2 ;;
+      *) exit 64 ;;
+    esac
+  done
+  refuse_foreign_env
+  WORK="$(mktemp -d "$WORK_BASE/restore-drill.XXXXXX")" || exit 64
+  SOCK="$WORK/sock"; LOGD="$WORK/log"
+  trap cleanup EXIT
+  start_db || { say "DB の起動: 失敗"; FINAL_RC=1; return; }
+  assert_target
+  say "固定の形: 通った"
+  export PGHOST="db.example.invalid"
+  pgq -c 'select 1' >/dev/null
+  say "接続先を替えても止まらなかった"
+  FINAL_RC=1
+}
+
+main() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    run) cmd_run "$@" ;;
+    selftest-target) cmd_selftest_target "$@" ;;
+    *) echo "使い方の誤り" >&2; exit 64 ;;
+  esac
+}
+main "$@"
+exit "$FINAL_RC"

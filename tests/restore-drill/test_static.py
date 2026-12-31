@@ -1,0 +1,158 @@
+"""受入条件 1〜5・14・16 の「作りの検査」。本物の 3 ファイルを検べ、わざと壊した版(変異)で検査が落ちる事も確かめる。
+最後の行: 'RESULT ok=N NG=N mut_caught=N mut_missed=N'。公開の記録に出るので、表の名前などは書かない。"""
+import os
+import re
+import sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+
+
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+REAL = ".github/workflows/db-restore-drill.yml"
+TEST = ".github/workflows/db-restore-drill-test.yml"
+SCRIPT = "scripts/restore-drill.sh"
+LIB = "scripts/restore_drill_lib.py"
+ALLOWED_SECRETS = {"AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "MONITORING_TEAMS_WEBHOOK_URL"}
+
+
+def code_lines(text):
+    return [l for l in text.splitlines() if not l.lstrip().startswith("#")]
+
+
+def check_real(text):
+    v = []
+    code = "\n".join(code_lines(text))
+    on = re.search(r"^on:\n((?:[ ].*\n|\n)+)", code, re.M)
+    keys = set(re.findall(r"^  ([a-z_]+):", on.group(1), re.M)) if on else set()
+    if keys != {"workflow_dispatch"}:
+        v.append("起動の種類が手動だけではない: %s" % sorted(keys))
+    if "pull_request_target" in code:
+        v.append("pull_request_target が在る")
+    if not re.search(r"confirm:[\s\S]*?default:\s*\"-\"", code):
+        v.append("confirm の既定が - ではない")
+    if 'refs/heads/main' not in code or 'RUN_ATTEMPT" != "1"' not in code or 'CONFIRM" != "RUN"' not in code:
+        v.append("main だけ・1 回目だけ・confirm の止める条件が欠けている")
+    if not re.search(r"concurrency:\n  group: [^\n]+\n  cancel-in-progress: false", code):
+        v.append("同時に 1 つ(前の実行を取り消さない)の指定が違う")
+    if not re.search(r"timeout-minutes: 60\b", code):
+        v.append("タイムアウト 60 分が無い")
+    perm = re.search(r"^permissions:\n((?:  .*\n)+)", code, re.M)
+    pset = set(l.strip() for l in perm.group(1).splitlines()) if perm else set()
+    if pset != {"id-token: write", "contents: read"}:
+        v.append("権限が id-token: write と contents: read だけではない")
+    if re.search(r"^\s{4,}permissions:", code, re.M):
+        v.append("ジョブ側で権限を足している")
+    used = set(re.findall(r"secrets\.([A-Z0-9_]+)", code))
+    if used - ALLOWED_SECRETS:
+        v.append("許可外の secrets: %d 件" % len(used - ALLOWED_SECRETS))
+    if re.search(r"DATABASE_URL|postgres(ql)?://", text, re.I):  # 注釈も含めて生の文字を探す(0 件が条件)
+        v.append("DATABASE_URL または接続文字列が在る")
+    if re.search(r"^\s*services:", code, re.M):
+        v.append("services: が在る")
+    subs = re.findall(r"az storage (\w+) (\w+)", code)
+    bad = [s for s in subs if s[0] != "blob" or s[1] not in ("list", "download")]
+    if bad or not subs:
+        v.append("置き場への命令が list・download 以外")
+    if re.search(r"az (?!storage blob (list|download))\w+", code.replace("azure/login", "")):
+        v.append("az の他の命令が在る")
+    if re.search(r"\bset -[a-z]*x", code):
+        v.append("set -x が在る")
+    if "failure() || cancelled()" not in code:
+        v.append("失敗・取り消しの通知条件が無い")
+    if "if: always()" not in code:
+        v.append("片付けが always() ではない")
+    return v
+
+
+def check_test(text):
+    v = []
+    code = "\n".join(code_lines(text))
+    if "pull_request_target" in code:
+        v.append("pull_request_target が在る")
+    if not re.search(r"^on:\n  pull_request:", code, re.M):
+        v.append("pull_request で動かない")
+    if re.search(r"^  (push|schedule|workflow_dispatch):", code, re.M):
+        v.append("PR 以外の起動が在る")
+    perm = re.search(r"^permissions:\n((?:  .*\n)+)", code, re.M)
+    if not perm or set(l.strip() for l in perm.group(1).splitlines()) != {"contents: read"}:
+        v.append("権限が contents: read だけではない")
+    if re.search(r"secrets\.", code):
+        v.append("secrets が在る")
+    if re.search(r"azure/login|\baz [a-z]|id-token|notify-failure|webhook", code, re.I):
+        v.append("Azure・通知の道具が在る")
+    return v
+
+
+def check_script(text_script, text_lib):
+    v = []
+    for name, t in (("script", text_script), ("lib", text_lib)):
+        c = "\n".join(code_lines(t))
+        if re.search(r"\bset -[a-z]*x", c):
+            v.append("%s: set -x" % name)
+        if re.search(r"public\.[a-z_]+|FROM \"?[A-Z][A-Za-z]+\"?", c):
+            v.append("%s: 表の名前らしい直書き" % name)
+        if re.search(r"esco|blob\.core|database\.azure|neondb|escodevlop", c, re.I):
+            v.append("%s: 接続先・置き場らしい名前" % name)
+    if re.search(r"(echo|say|print)[^\n]*\$\{?(PG|DATABASE)", text_script):
+        v.append("接続の値の表示")
+    return v
+
+
+def main():
+    real, test, script, lib = read(REAL), read(TEST), read(SCRIPT), read(LIB)
+    ok = ng = caught = missed = 0
+    out = []
+
+    def expect(name, cond):
+        nonlocal ok, ng
+        if cond:
+            ok += 1
+        else:
+            ng += 1
+            out.append("NG: " + name)
+
+    expect("本物の手動ワークフローが検査を通る", check_real(real) == [])
+    expect("試験ワークフローが検査を通る", check_test(test) == [])
+    expect("台本が検査を通る", check_script(script, lib) == [])
+
+    def mut(name, fn, text, mutate):
+        nonlocal ok, ng, caught, missed
+        m = mutate(text)
+        assert m != text, "変異が効いていない: " + name
+        if fn(m):
+            ok += 1; caught += 1
+        else:
+            ng += 1; missed += 1; out.append("検出できず: " + name)
+
+    R = lambda a, b: (lambda t: t.replace(a, b, 1))
+    mut("実ワークフローに定期起動を足す", check_real, real, R("on:\n  workflow_dispatch:", "on:\n  schedule:\n    - cron: '0 0 * * 0'\n  workflow_dispatch:"))
+    mut("実ワークフローに DATABASE_URL", check_real, real, R("env:\n      STORAGE_ACCOUNT", "env:\n      DATABASE_URL: ${{ secrets.DATABASE_URL }}\n      STORAGE_ACCOUNT"))
+    mut("実ワークフローの権限を増やす", check_real, real, R("permissions:\n  id-token: write", "permissions:\n  actions: write\n  id-token: write"))
+    mut("実ワークフローに書く命令", check_real, real, R("az storage blob download", "az storage blob upload"))
+    mut("実ワークフローに消す命令", check_real, real, R("az storage blob list", "az storage blob delete"))
+    mut("実ワークフローに services", check_real, real, R("    steps:", "    services:\n      x:\n        image: y\n    steps:"))
+    mut("実ワークフローの取り消し許可", check_real, real, R("cancel-in-progress: false", "cancel-in-progress: true"))
+    mut("実ワークフローのタイムアウト削除", check_real, real, R("timeout-minutes: 60", "timeout-minutes: 360"))
+    mut("実ワークフローの confirm 既定", check_real, real, R('default: "-"', 'default: "RUN"'))
+    mut("実ワークフローの 1 回目だけ条件を外す", check_real, real, R('"$RUN_ATTEMPT" != "1"', '"$RUN_ATTEMPT" != "99"'))
+    mut("実ワークフローに set -x", check_real, real, R("set -uo pipefail\n          kv()", "set -uox pipefail\n          kv()"))
+    mut("実ワークフローに許可外の secrets", check_real, real, R("secrets.AZURE_TENANT_ID", "secrets.OTHER_SECRET"))
+    mut("実ワークフローの通知条件から取り消しを外す", check_real, real, R("failure() || cancelled()", "failure()"))
+    mut("試験に pull_request_target", check_test, test, R("pull_request:", "pull_request_target:"))
+    mut("試験に secrets", check_test, test, R("PG_BIN: /usr/lib", "X: ${{ secrets.AZURE_CLIENT_ID }}\n          PG_BIN: /usr/lib"))
+    mut("試験に Azure ログイン", check_test, test, R("      - name: Install PostgreSQL 17", "      - uses: azure/login@v2\n      - name: Install PostgreSQL 17"))
+    mut("試験の権限を増やす", check_test, test, R("contents: read", "contents: write"))
+    mut("台本に set -x", lambda t: check_script(t, lib), script, R("set -uo pipefail", "set -uox pipefail"))
+    mut("台本に表の名前の直書き", lambda t: check_script(t, lib), script, R("FROM pg_class c JOIN", "FROM public.sample_tbl, pg_class c JOIN"))
+
+    print("\n".join(out))
+    print("RESULT ok=%d NG=%d mut_caught=%d mut_missed=%d" % (ok, ng, caught, missed))
+    return 1 if ng else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

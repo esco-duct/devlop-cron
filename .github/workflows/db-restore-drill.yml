@@ -1,0 +1,126 @@
+name: DB Restore Drill (manual)
+
+# 週次の控え(db-weekly-dump が置いた pg_dump のファイル)のうち、日付の新しい 2 つを、
+# 使い捨ての空の DB(ランナーの中だけ・外の口なし)へ 1 つずつ戻して数える「戻す訓練」。
+# 本番の DB へはつながない(本番の接続の値を一切持たない・つなぎ先は台本が作る機械の中の口だけ)。
+# 判定・数え方・失敗の分け方は scripts/restore-drill.sh が正典(ここに写さない)。
+#
+# 公開リポの記録はだれでも読める。画面と要約に出すのは、段の名前・合う/合わない・数・理由の番号・日付・空きだけ。
+# 表の名前・行の中身・失敗の文は出さない(DB の記録は台本が作るファイルへだけ書き、最後に消す)。
+# 置き場の名前は、リポジトリの「変数」(DRILL_STORAGE_ACCOUNT / DRILL_CONTAINER)から読む(コードに書かない)。
+# 置き場への命令は list(一覧)と download(取得)だけ。書く・消す・変える命令は使わない。
+#
+# 起動は手動のみ(main だけ・confirm を - から変える・1 回に 1 つ・やり直し実行は不可)。
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "戻す訓練を始める時は RUN を選ぶ(- のままでは止まります)"
+        type: choice
+        options:
+          - "-"
+          - RUN
+        default: "-"
+
+concurrency:
+  group: db-restore-drill
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      STORAGE_ACCOUNT: ${{ vars.DRILL_STORAGE_ACCOUNT }}
+      CONTAINER: ${{ vars.DRILL_CONTAINER }}
+      DRILL_ROOT: ${{ runner.temp }}/restore-drill-root
+      CONFIRM: ${{ inputs.confirm }}
+      REF_NAME: ${{ github.ref }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+    steps:
+      - name: Guard (main only / first attempt only / confirm)
+        run: |
+          set -euo pipefail
+          if [ "$REF_NAME" != "refs/heads/main" ]; then echo "::error::main 以外からは始められません"; exit 1; fi
+          if [ "$RUN_ATTEMPT" != "1" ]; then echo "::error::やり直し実行は使えません。新しく Run workflow から始めてください"; exit 1; fi
+          if [ "$CONFIRM" != "RUN" ]; then echo "::error::confirm が - のままです。RUN を選んで始めてください"; exit 1; fi
+          if [ -z "$STORAGE_ACCOUNT" ] || [ -z "$CONTAINER" ]; then echo "::error::リポジトリの変数(置き場の名前)が未設定です"; exit 1; fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install PostgreSQL 17 (server for the throwaway DB)
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-17 postgresql-client-17
+          # 入れると自動で起動する設定になるため、入れた直後に止めて無効にする(使うのは台本が作る口だけ)
+          sudo systemctl stop postgresql || true
+          sudo systemctl disable postgresql || true
+          /usr/lib/postgresql/17/bin/pg_restore --version
+
+      - name: List backups (names stay in a file)
+        run: |
+          set -euo pipefail
+          mkdir -p "$DRILL_ROOT/in" "$DRILL_ROOT/meta"
+          az storage blob list \
+            --account-name "$STORAGE_ACCOUNT" --container-name "$CONTAINER" --auth-mode login \
+            --query "[].[name, properties.contentLength]" -o tsv > "$DRILL_ROOT/meta/list.tsv" 2> "$DRILL_ROOT/meta/list.err"
+          python3 -I scripts/restore_drill_lib.py pick "$DRILL_ROOT/meta/list.tsv" "$DRILL_ROOT/meta/pick.kv" > "$DRILL_ROOT/meta/pick.out"
+          sed -e 's/^found=/見つけた控えの日付の数: /' -e 's/^cur_date=/最新: /' -e 's/^prev_date=/1 つ前: /' "$DRILL_ROOT/meta/pick.out"
+          test "$(grep -c '^cur_date=' "$DRILL_ROOT/meta/pick.out")" = "1"
+
+      - name: Download the two backups
+        run: |
+          set -euo pipefail
+          for tag in cur prev; do
+            name="$(grep "^${tag}_name=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2-)"
+            az storage blob download \
+              --account-name "$STORAGE_ACCOUNT" --container-name "$CONTAINER" --auth-mode login \
+              --name "$name" --file "$DRILL_ROOT/in/${tag}.dump" --only-show-errors -o none 2> "$DRILL_ROOT/meta/dl-${tag}.err"
+          done
+          echo "控えを 2 つ取得した"
+
+      - name: Run restore drill
+        run: |
+          set -uo pipefail
+          kv() { grep "^$1=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2-; }
+          mkdir -p "$DRILL_ROOT/work"
+          bash scripts/restore-drill.sh run --pg-bin /usr/lib/postgresql/17/bin --work-base "$DRILL_ROOT/work" \
+            --cur "$DRILL_ROOT/in/cur.dump" "$(kv cur_date)" "$(kv cur_size)" \
+            --prev "$DRILL_ROOT/in/prev.dump" "$(kv prev_date)" "$(kv prev_size)"
+
+      - name: Cleanup and count what is left
+        if: always()
+        run: |
+          set -uo pipefail
+          if [ -d "$DRILL_ROOT" ]; then find "$DRILL_ROOT" -mindepth 1 -delete 2>/dev/null; fi
+          left=0
+          if [ -d "$DRILL_ROOT" ]; then left="$(find "$DRILL_ROOT" -mindepth 1 | wc -l | tr -d ' ')"; fi
+          echo "片付け(流れの最後): 残りのファイル・フォルダ ${left} 件"
+          test "$left" = "0"
+
+      - name: Notify Teams on failure / timeout / cancel
+        if: ${{ failure() || cancelled() }}
+        uses: esco-duct/devlop-cron/.github/actions/notify-failure@main
+        with:
+          webhook-url: ${{ secrets.MONITORING_TEAMS_WEBHOOK_URL }}
