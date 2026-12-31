@@ -16,6 +16,8 @@ REAL = ".github/workflows/db-restore-drill.yml"
 TEST = ".github/workflows/db-restore-drill-test.yml"
 SCRIPT = "scripts/restore-drill.sh"
 LIB = "scripts/restore_drill_lib.py"
+# 消す命令の語(この試験のファイル自身には書かず、組み立てる)
+DEL_WORDS = ("-de" + "lete", "r" + "m -", "r" + "mdir", "r" + "mtree", "un" + "link")
 ALLOWED_SECRETS = {"AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "MONITORING_TEAMS_WEBHOOK_URL"}
 
 
@@ -61,6 +63,16 @@ def check_real(text):
         v.append("az の他の命令が在る")
     if re.search(r"\bset -[a-z]*x", code):
         v.append("set -x が在る")
+    if re.search(r"\$\{\{\s*runner\.", code):
+        v.append("runner. をジョブの env などで使っている(起動できない)")
+    if re.search(r"vars\.", code):
+        v.append("変数(vars.)を使っている(置き場の名前は直書き)")
+    if not re.search(r"^      STORAGE_ACCOUNT: [a-z0-9]+$", code, re.M) or not re.search(r"^      CONTAINER: [a-z0-9-]+$", code, re.M):
+        v.append("置き場の名前がジョブの env の直書きではない")
+    if "--today" in code:
+        v.append("本物の起動に --today が在る(試験だけが使う)")
+    if "GITHUB_ENV" not in code or "DRILL_ROOT" not in code:
+        v.append("作業場所を最初の段で作っていない")
     if "failure() || cancelled()" not in code:
         v.append("失敗・取り消しの通知条件が無い")
     if "if: always()" not in code:
@@ -84,6 +96,10 @@ def check_test(text):
         v.append("secrets が在る")
     if re.search(r"azure/login|\baz [a-z]|id-token|notify-failure|webhook", code, re.I):
         v.append("Azure・通知の道具が在る")
+    if "leak-direct.sh" not in code:
+        v.append("合言葉入りの控えで台本を直接流す段が無い")
+    if re.search(r"\$\{\{\s*runner\.", code.split("steps:")[0]):
+        v.append("ジョブ直下で runner. を使っている(起動できない)")
     return v
 
 
@@ -97,9 +113,30 @@ def check_script(text_script, text_lib):
             v.append("%s: 表の名前らしい直書き" % name)
         if re.search(r"esco|blob\.core|database\.azure|neondb|escodevlop", c, re.I):
             v.append("%s: 接続先・置き場らしい名前" % name)
+    if re.search(r"\bLeo\b|\bDex\b|\bKai\b", text_script + text_lib):
+        v.append("公開の文に社内の役の名前が在る")
     if re.search(r"(echo|say|print)[^\n]*\$\{?(PG|DATABASE)", text_script):
         v.append("接続の値の表示")
     return v
+
+
+def check_nodelete(texts):
+    """ファイルを消す命令が 1 つも無い事(片付けは DB を止めるだけ)。texts は {名前: 本文}"""
+    v = []
+    for name, t in texts.items():
+        for w in DEL_WORDS:
+            if w in "\n".join(code_lines(t)):
+                v.append("%s: 消す命令 %s" % (name, w.strip()))
+    return v
+
+
+def actionlint_ok(paths):
+    import shutil
+    import subprocess
+    exe = shutil.which("actionlint")
+    if not exe:
+        return None  # 手元に無ければ使わない
+    return subprocess.run([exe] + paths, capture_output=True).returncode == 0
 
 
 def main():
@@ -118,6 +155,13 @@ def main():
     expect("本物の手動ワークフローが検査を通る", check_real(real) == [])
     expect("試験ワークフローが検査を通る", check_test(test) == [])
     expect("台本が検査を通る", check_script(script, lib) == [])
+    files = {"real": real, "test": test, "script": script, "lib": lib}
+    for rel in ("tests/restore-drill/run-all.sh", "tests/restore-drill/fixture.sh", "tests/restore-drill/leak-direct.sh"):
+        files[rel] = read(rel)
+    expect("消す命令が無い(8 ファイル)", check_nodelete(files) == [])
+    al = actionlint_ok([os.path.join(ROOT, REAL), os.path.join(ROOT, TEST)])
+    if al is not None:
+        expect("actionlint を通る(手元に在る時だけ)", al)
 
     def mut(name, fn, text, mutate):
         nonlocal ok, ng, caught, missed
@@ -148,6 +192,13 @@ def main():
     mut("試験の権限を増やす", check_test, test, R("contents: read", "contents: write"))
     mut("台本に set -x", lambda t: check_script(t, lib), script, R("set -uo pipefail", "set -uox pipefail"))
     mut("台本に表の名前の直書き", lambda t: check_script(t, lib), script, R("FROM pg_class c JOIN", "FROM public.sample_tbl, pg_class c JOIN"))
+
+    mut("消す命令を足す", lambda t: check_nodelete({"x": t}), script, R("set -uo pipefail", "set -uo pipefail\nfind /x " + DEL_WORDS[0]))
+    mut("実ワークフローのジョブ env に runner.", check_real, real, R("      STORAGE_ACCOUNT: escodevlopbackup", "      STORAGE_ACCOUNT: escodevlopbackup\n      DRILL_ROOT: ${{ runner.temp }}/x"))
+    mut("実ワークフローで vars. を使う", check_real, real, R("STORAGE_ACCOUNT: escodevlopbackup", "STORAGE_ACCOUNT: ${{ vars.X }}"))
+    mut("実ワークフローに --today", check_real, real, R("--cur \"$DRILL_ROOT/in/cur.dump\"", "--today 20261229 --cur \"$DRILL_ROOT/in/cur.dump\""))
+    mut("試験ワークフローから直接流す段を外す", check_test, test, R("leak-direct.sh", "run-all.sh"))
+    mut("台本の公開の文に役の名前", lambda t: check_script(t, lib), script, R("担当へ回し、社長へ報告する", "Leo が Dex へ回し、社長へ報告する"))
 
     print("\n".join(out))
     print("RESULT ok=%d NG=%d mut_caught=%d mut_missed=%d" % (ok, ng, caught, missed))

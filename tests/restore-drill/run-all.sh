@@ -16,7 +16,7 @@ MARK="zq9xmarker"
 T="$(mktemp -d "${TMPDIR:-/tmp}/rd-test.XXXXXX")"
 SHORT="$(mktemp -d /tmp/rdw.XXXXXX 2>/dev/null || mktemp -d "$T/w.XXXXXX")" # ソケットの道を短くするため
 FIX="$T/fix"; OUTD="$T/out"; mkdir -p "$OUTD"
-trap 'find "$T" -delete 2>/dev/null; find "$SHORT" -delete 2>/dev/null' EXIT
+# ファイルは消さない(GitHub の機械は 1 回ごとに機械ごと捨てられる)。試験は会社の Mac では流さない。
 
 bash "$HERE/fixture.sh" "$PGB" "$FIX" >/dev/null 2>&1 || { echo "にせの控えが作れません"; exit 64; }
 
@@ -45,14 +45,19 @@ drill() {
   in="$(mktemp -d "$T/in.XXXXXX")"
   cp "$FIX/$cur" "$in/c.dump"; cp "$FIX/$prev" "$in/p.dump"
   env -i PATH="$PATH" HOME="$HOME" GITHUB_STEP_SUMMARY="$OUTD/$nm.summary" bash "$sc" run --pg-bin "$PGB" --work-base "$SHORT" \
-    --cur "$in/c.dump" 20261227 "$(wc -c < "$in/c.dump" | tr -d ' ')" --prev "$in/p.dump" 20261220 "$(wc -c < "$in/p.dump" | tr -d ' ')" > "$OUTD/$nm.txt" 2>&1
+    --today "${TODAY:-20261229}" --cur "$in/c.dump" 20261227 "$(wc -c < "$in/c.dump" | tr -d ' ')" --prev "$in/p.dump" 20261220 "$(wc -c < "$in/p.dump" | tr -d ' ')" > "$OUTD/$nm.txt" 2>&1
   echo $? > "$OUTD/$nm.rc"
   echo "$in" > "$OUTD/$nm.in"
 }
 rc_of() { cat "$OUTD/$1.rc"; }
 has() { grep -q -- "$2" "$OUTD/$1.txt"; }
 hasnt() { ! grep -q -- "$2" "$OUTD/$1.txt"; }
-leftover() { ls "$SHORT" | grep -c restore-drill; }
+order_ok() { # order_ok <名> <先に出る文> <後に出る文>
+  local l1 l2
+  l1="$(grep -n -- "$2" "$OUTD/$1.txt" | head -1 | cut -d: -f1)"; l2="$(grep -n -- "$3" "$OUTD/$1.txt" | head -1 | cut -d: -f1)"
+  [ -n "$l1" ] && [ -n "$l2" ] && [ "$l1" -lt "$l2" ]
+}
+leftover() { ps -ax -o command | grep -v grep | grep -c "postgres -D $SHORT/"; } # 起動したままの試しの DB の数
 # 変異: mutscript <名> <sed 式> [lib の sed 式] → 変異した台本の道を出す(lib も隣へ置く)
 mutscript() {
   local d="$T/mut-$1"; mkdir -p "$d"; cp "$SCRIPT" "$d/restore-drill.sh"; cp "$REPO/scripts/restore_drill_lib.py" "$d/"
@@ -82,13 +87,14 @@ drill "$SCRIPT" a good-cur.dump good-prev.dump
 chk "a 合格" test "$(rc_of a)" = 0
 chk "a 結果の行" has a "結果: 合格"
 chk "a 外の口 0(設定と実測)" has a "外の口(TCP)= 0(設定)/ 0(実測)"
-chk "a 片付け 0" has a "片付け: 残りのファイル・フォルダ 0 件"
+chk "a DB を止めた事を確かめてから合格を出す" order_ok a "片付け: DB を止めた" "結果: 合格"
 chk "a 4 つの数が合う(2 つ分)" test "$(grep -c '目次 [0-9]* = 戻した DB' "$OUTD/a.txt")" = 8
 chk "a 2 つの日付を出す" has a "最新=20261227 / 1 つ前=20261220"
 chk "a 空きを始めと終わりに出す" has a "空き(始め)"
 chk "a 空きを終わりに出す" has a "空き(終わり)"
-chk "a 入力ファイルが残らない" test -z "$(ls "$(cat "$OUTD/a.in")")"
-chk "a 作業場所が残らない" test "$(leftover)" = 0
+chk "a 要る空きの式を出す" has a "要る空き: 大きい方の控え"
+chk "a 控えの新しさを出す" has a "0 控えの新しさ: 今日から 2 日前"
+chk "a 起動したままの DB が無い" test "$(leftover)" = 0
 chk "a CHECK と NOT NULL を数えていない旨" has a "CHECK と NOT NULL は数えていない"
 drill "$SCRIPT" b hr-table.dump good-prev.dump
 chk "b 勤怠の表で止まる(終了値 3)" test "$(rc_of b)" = 3
@@ -108,9 +114,21 @@ drill "$SCRIPT" e2 emptied-table.dump good-prev.dump
 chk "e2 0 行になった表で不合格" test "$(rc_of e2)" = 1
 chk "e2 原因は未確認" has e2 "分け方: 原因は未確認"
 drill "$SCRIPT" f fdw.dump good-prev.dump
-chk "f 数えられない表で不合格" test "$(rc_of f)" = 1
-chk "f 数えられない 1 件と出す" has f "数えられない 1 件"
+chk "f 外へつながりうる物(外部表・接続先)で戻す前に止まる(終了値 5)" test "$(rc_of f)" = 5
+chk "f 戻す前に止まる" hasnt f "4 戻す"
+chk "f 件数だけ出す" has f "外へつながりうる物(接続先・接続の設定・外部表・購読)が 2 件在る"
 chk "f 合格とは言わない" hasnt f "結果: 合格"
+chk "f 数えられない物は 0 と扱わない(外部表は読まず NULL にする作り)" grep -q "IF r.k = 'f' THEN" "$SCRIPT"
+TODAY=20270110 drill "$SCRIPT" st2 good-cur.dump good-prev.dump
+chk "新しさ: 14 日前の控えは戻さず不合格" test "$(rc_of st2)" = 1
+chk "新しさ: 控えが新しくない" has st2 "分け方: 控えが新しくない"
+chk "新しさ: 戻す前に止まる" hasnt st2 "4 戻す"
+drill "$SCRIPT" fu future-ts.dump good-prev.dump
+chk "新しさ: 未来の値は新しいと数えない(不合格)" test "$(rc_of fu)" = 1
+chk "新しさ: 未来の値で 0 件" has fu "7 日以内に動いた表 0 件"
+drill "$SCRIPT" po partonly.dump good-prev.dump
+chk "新しさ: 分けた表は親だけで数える(1 件・不合格)" test "$(rc_of po)" = 1
+chk "新しさ: 親だけで 1 件" has po "7 日以内に動いた表 1 件"
 drill "$SCRIPT" g old-ts.dump good-prev.dump
 chk "g 古い時刻で不合格" test "$(rc_of g)" = 1
 chk "g 新しさ 0 件と出す" has g "7 日以内に動いた表 0 件"
@@ -123,8 +141,32 @@ chk "i 控えが原因の疑い" has i "分け方: 控えが原因の疑い"
 chk "i 2 つの番号が出る" bash -c "grep -q '42704=' '$OUTD/i.txt' && grep -q '23503=' '$OUTD/i.txt'"
 chk "i やり直さない" has i "やり直さない"
 chk "全ケース: 表の名前・行の中身・失敗の文が出ない" bash -c "! grep -l -E 'drill_sample|hr_sample|t_zq9x|violates|duplicate key|DETAIL|ERROR:' '$OUTD'/*.txt '$OUTD'/*.summary 2>/dev/null"
-chk "全ケース: 作業場所が残らない" test "$(leftover)" = 0
+chk "全ケース: 起動したままの DB が無い" test "$(leftover)" = 0
+# 控えが普通のファイルでなければ、何もせず始めずに止まる(消さない作りなので、渡した物は残る)
+mkdir -p "$T/dirin"; echo keep > "$T/dirin/x"
+env -i PATH="$PATH" HOME="$HOME" bash "$SCRIPT" run --pg-bin "$PGB" --work-base "$SHORT" --cur "$T/dirin" 20261227 1 --prev "$T/dirin" 20261220 1 > "$OUTD/dirin.txt" 2>&1; echo $? > "$OUTD/dirin.rc"
+chk "フォルダを渡すと始めずに止まる(終了値 64)" test "$(rc_of dirin)" = 64
+chk "フォルダの中身が残る" test -f "$T/dirin/x"
+ln -s "$FIX/good-cur.dump" "$T/link.dump"
+env -i PATH="$PATH" HOME="$HOME" bash "$SCRIPT" run --pg-bin "$PGB" --work-base "$SHORT" --cur "$T/link.dump" 20261227 1 --prev "$FIX/good-prev.dump" 20261220 1 > "$OUTD/lnk.txt" 2>&1; echo $? > "$OUTD/lnk.rc"
+chk "リンクを渡すと始めずに止まる(終了値 64)" test "$(rc_of lnk)" = 64
+# 空きが足りない時は始めずに止まる(見積りの倍率を極端にした写しで確かめる)
+m="$(mutscript space 's#^RESTORE_RATIO=8#RESTORE_RATIO=100000000#')"
+drill "$m" sp good-cur.dump good-prev.dump
+chk "空きが足りないと戻す前に止まる" bash -c "grep -q '足りない' '$OUTD/sp.txt' && ! grep -q '4 戻す' '$OUTD/sp.txt'"
 # 変異
+m="$(mutscript ext 's#ext_stop)" != "0" \]; then#ext_stop)" = "zz" ]; then#')"
+drill "$m" me fdw.dump good-prev.dump
+mutchk "外へつながる物の判定を外すと f が落ちる" test "$(rc_of me)" != 5
+m="$(mutscript age 's#^MAX_AGE_DAYS=10#MAX_AGE_DAYS=999#')"
+TODAY=20270110 drill "$m" ma good-cur.dump good-prev.dump
+mutchk "控えの新しさの条件を外すと st2 が落ちる" test "$(rc_of ma)" != 1
+m="$(mutscript part 's#pc\.relispartition#false#')"
+drill "$m" mp partonly.dump good-prev.dump
+mutchk "親だけで数える条件を外すと po が落ちる" test "$(rc_of mp)" != 1
+m="$(mutscript fut 's#AND best <= ref#AND true#')"
+drill "$m" mu future-ts.dump good-prev.dump
+mutchk "未来を除く条件を外すと fu が落ちる" test "$(rc_of mu)" != 1
 m="$(mutscript hr 's#hr_stop)" != "0" \]; then#hr_stop)" = "zz" ]; then#')"
 drill "$m" mb hr-table.dump good-prev.dump
 mutchk "勤怠の判定を外すと b が落ちる" test "$(rc_of mb)" != 3
@@ -137,9 +179,6 @@ mutchk "分け方を全部環境にすると i が落ちる" has mi "分け方: 
 m="$(mutscript cnt "s#k.contype IN (.p.,.u.,.x.) AND c.relnamespace#k.contype IN ('p') AND c.relnamespace#")"
 drill "$m" mc good-cur.dump good-prev.dump
 mutchk "制約の数え方を変えると a が落ちる" test "$(rc_of mc)" != 0
-m="$(mutscript nullz 's#if \[ "${nbad:-0}" -ne 0 \]; then bad=1; fi#:#')"
-drill "$m" mf fdw.dump good-prev.dump
-mutchk "数えられない表を見逃す版は f の期待と食い違う" test "$(rc_of mf)" = 0
 gend drill
 
 # ===== target(つなぎ先が固定・外の口が無い) =====
@@ -149,7 +188,7 @@ chk "t1 つなぎ先を替えると触れずに止まる(終了値 2)" test "$(r
 chk "t1 固定の形は先に通る" has t1 "固定の形: 通った"
 chk "t1 停止の文" has t1 "停止: つなぎ先が固定の形と違う"
 chk "t1 止まらなかった文が無い" hasnt t1 "止まらなかった"
-chk "t1 作業場所が残らない" test "$(leftover)" = 0
+chk "t1 起動したままの DB が無い" test "$(leftover)" = 0
 for v in DATABASE_URL PGHOST PGPORT PGDATABASE PGSERVICE; do
   env -i PATH="$PATH" HOME="$HOME" "$v=prod.example.invalid-secret-value" bash "$SCRIPT" selftest-target --pg-bin "$PGB" --work-base "$SHORT" > "$OUTD/e-$v.txt" 2>&1; rc=$?
   chk "t2 $v が在ると始めずに止まる" test "$rc" = 2
@@ -174,8 +213,8 @@ chk "j 失敗の番号は出る(23503)" has j "23503="
 chk "j 画面に合言葉が出ない" bash -c "! grep -qi '$MARK' '$OUTD/j.txt'"
 chk "j 要約に合言葉が出ない" bash -c "! grep -qi '$MARK' '$OUTD/j.summary'"
 chk "j 注釈(::error など)が出ない" bash -c "! grep -q '::' '$OUTD/j.txt'"
-chk "j 片付けの残り 0" has j "片付け: 残りのファイル・フォルダ 0 件"
-chk "j 作業場所が残らない" test "$(leftover)" = 0
+chk "j DB を止めた" has j "片付け: DB を止めた"
+chk "j 起動したままの DB が無い" test "$(leftover)" = 0
 # 検出器が実際に漏れを見つけられる事: わざと漏らす変異で、検出器が合言葉を見つける
 m="$(mutscript lk 's#"\$LOGD/server.log" > "\$LOGD/restore-\$tag.srv"#"$LOGD/server.log" | tee "$LOGD/restore-$tag.srv"#')"
 drill "$m" mj canary.dump good-prev.dump

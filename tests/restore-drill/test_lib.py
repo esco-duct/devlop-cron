@@ -70,13 +70,41 @@ class T(unittest.TestCase):
 
     def test_pick(self):
         out = os.path.join(self.d, "o")
-        rc, kv = run("pick", self.f("l", "x-20261220.dump\t10\nx-20261227.dump\t20\nx-20261213.dump\t5\nnote.txt\t1\n"), out)
+        lst = "x-20261220.dump\t10\nx-20261227.dump\t20\nx-20261213.dump\t5\nnote.txt\t1\nother-x-20261230.dump\t9\nx-20261230.dump.bak\t9\n"
+        rc, kv = run("pick", self.f("l", lst), out, "x-")
         self.assertEqual((rc, kv["cur_date"], kv["prev_date"]), (0, "20261227", "20261220"))
-        self.assertNotIn("x-2026", subprocess.run([sys.executable, "-I", LIB, "pick", self.f("l2", "x-20261220.dump\t10\nx-20261227.dump\t20\n"), out], capture_output=True, text=True).stdout)
+        p = subprocess.run([sys.executable, "-I", LIB, "pick", self.f("l2", lst), out, "x-"], capture_output=True, text=True)
+        self.assertNotIn("x-2026", p.stdout)
 
     def test_pick_needs_two(self):
-        rc, kv = run("pick", self.f("l", "x-20261227.dump\t20\nx-20261227.dump\t20\n"), os.path.join(self.d, "o"))
+        rc, kv = run("pick", self.f("l", "x-20261227.dump\t20\nx-20261227.dump\t20\n"), os.path.join(self.d, "o"), "x-")
         self.assertEqual((rc, kv["found"]), (4, "1"))
+
+    def test_pick_exact_prefix_only(self):
+        # 頭が違う別の控え(末尾だけ同じ)は選ばない
+        rc, kv = run("pick", self.f("l", "y-20261227.dump\t20\ny-20261220.dump\t20\n"), os.path.join(self.d, "o"), "x-")
+        self.assertEqual((rc, kv["found"]), (4, "0"))
+
+    def test_ext_stop(self):
+        toc = "1; 1259 1 TABLE public a x\n2; 1 2 SERVER - srv x\n3; 1 3 USER MAPPING - um x\n4; 1 4 FOREIGN TABLE public ft x\n5; 1 5 SUBSCRIPTION - sb x\n"
+        rc, kv = run("toc", self.f("t", toc))
+        self.assertEqual((rc, kv["ext_stop"], kv["hr_stop"]), (0, "4", "0"))
+        rc, kv = run("toc", self.f("t2", "1; 1259 1 TABLE public a x\n"))
+        self.assertEqual(kv["ext_stop"], "0")
+
+    def test_restoreerr(self):
+        ok = "pg_restore: error: could not execute query: ERROR:  x\nCommand was: CREATE\npg_restore: warning: errors ignored on restore: 1\n"
+        self.assertEqual(run("restoreerr", self.f("e1", ok))[1]["other"], "0")
+        bad = ok + "pg_restore: error: unexpected end of file\n"
+        self.assertEqual(run("restoreerr", self.f("e2", bad))[1]["other"], "1")
+        self.assertEqual(run("restoreerr", self.f("e3", ""))[1]["other"], "0")
+        self.assertEqual(run("restoreerr", os.path.join(self.d, "none"))[1]["other"], "-1")
+
+    def test_age(self):
+        self.assertEqual(run("age", "20261227", "20261229")[1]["days"], "2")
+        self.assertEqual(run("age", "20261227", "20270110")[1]["days"], "14")
+        self.assertEqual(run("age", "20261227", "20261226")[1]["days"], "-1")
+        self.assertEqual(run("age", "bad", "20261226")[1]["days"], "-999")
 
 
 if __name__ == "__main__":

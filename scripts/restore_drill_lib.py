@@ -7,7 +7,9 @@
   sqlstate <サーバーの記録>          理由の番号(5 桁)ごとの件数を code=件数 で出す
   compare <前の週.tsv> <今週.tsv>    消えた表・空になった表の数と、名前順の番号
   classify <段> <理由の番号の集まり>  分け方(環境/控え/未確認)を出す
-  pick <一覧.tsv> <出力.kv>           名前と大きさの一覧から、日付の新しい 2 つを選ぶ(名前は出力ファイルへだけ)
+  pick <一覧.tsv> <出力.kv> <名前の頭>  週次の名前(頭から最後まで一致)の控えから、日付の新しい 2 つを選ぶ(名前は出力ファイルへだけ)
+  restoreerr <命令の失敗の記録>       pg_restore 自身の出力のうち、DB の失敗の付き添い以外の行の数だけを出す
+  age <YYYYMMDD> <YYYYMMDD>          2 つの日付の差(日)
 """
 import re
 import sys
@@ -25,6 +27,8 @@ TYPES = sorted([
     "TABLESPACE", "PUBLICATION TABLE", "PUBLICATION TABLES IN SCHEMA", "INDEX ATTACH",
 ], key=lambda t: -len(t))
 HR_STOP_TYPES = {"TABLE", "TABLE DATA", "SEQUENCE", "SEQUENCE SET", "SEQUENCE OWNED BY"}
+# 外へつながりうる物(接続先・接続の設定・外部表・購読)。1 件でも在れば、戻す前に止める
+EXT_STOP_TYPES = ("SERVER", "USER MAPPING", "FOREIGN TABLE", "SUBSCRIPTION")
 LINE = re.compile(r"^\d+; \d+ \d+ (.+)$")
 ENV_CODES = {"42704", "58P01", "0A000", "53100"}
 
@@ -63,6 +67,7 @@ def cmd_toc(path):
     print("constraints=%d" % c["CONSTRAINT"])
     print("indexes=%d" % c["INDEX"])
     print("fks=%d" % c["FK CONSTRAINT"])
+    print("ext_stop=%d" % sum(c[t] for t in EXT_STOP_TYPES))
     return 0
 
 
@@ -135,16 +140,15 @@ def cmd_classify(stage, codes):
     return 0
 
 
-NAME_DATE = re.compile(r"-(\d{8})\.dump$")
-
-
-def cmd_pick(list_path, out_path):
-    """一覧(名前<TAB>大きさ)から日付(ファイル名の YYYYMMDD)が新しい 2 つ。2 つ無ければ止める。名前は画面に出さない。"""
+def cmd_pick(list_path, out_path, prefix):
+    """一覧(名前<TAB>大きさ)から、<頭><YYYYMMDD>.dump と頭から最後まで一致する控えだけを選び、日付が新しい 2 つ。
+    2 つ無ければ止める。名前は出力ファイルへだけ(画面に出さない)。"""
+    pat = re.compile(r"^" + re.escape(prefix) + r"(\d{8})\.dump$")
     by_date = {}
     with open(list_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             name, _, size = line.rstrip("\n").partition("\t")
-            m = NAME_DATE.search(name)
+            m = pat.match(name)
             if m and size.isdigit():
                 by_date.setdefault(m.group(1), (name, size))
     dates = sorted(by_date, reverse=True)
@@ -159,6 +163,36 @@ def cmd_pick(list_path, out_path):
     return 0
 
 
+def cmd_restoreerr(path):
+    """pg_restore 自身の出力。DB の失敗に付き添う行(失敗の知らせ・実行した命令・無視した数)以外の行の数だけを出す(文は出さない)。"""
+    other = 0
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                t = line.rstrip("\n")
+                if not t.startswith("pg_restore:"):
+                    continue  # 付き添いの行(Command was ... など)
+                if ("could not execute query" in t or "errors ignored on restore" in t or "from TOC entry" in t):
+                    continue
+                other += 1
+    except OSError:
+        print("other=-1")
+        return 0
+    print("other=%d" % other)
+    return 0
+
+
+def cmd_age(a, b):
+    import datetime
+    try:
+        d = (datetime.datetime.strptime(b, "%Y%m%d") - datetime.datetime.strptime(a, "%Y%m%d")).days
+    except ValueError:
+        print("days=-999")
+        return 3
+    print("days=%d" % d)
+    return 0
+
+
 def main(argv):
     if len(argv) < 2:
         return 64
@@ -169,8 +203,12 @@ def main(argv):
         return cmd_sqlstate(argv[2])
     if cmd == "compare" and len(argv) == 4:
         return cmd_compare(argv[2], argv[3])
-    if cmd == "pick" and len(argv) == 4:
-        return cmd_pick(argv[2], argv[3])
+    if cmd == "pick" and len(argv) == 5:
+        return cmd_pick(argv[2], argv[3], argv[4])
+    if cmd == "restoreerr" and len(argv) == 3:
+        return cmd_restoreerr(argv[2])
+    if cmd == "age" and len(argv) == 4:
+        return cmd_age(argv[2], argv[3])
     if cmd == "classify" and len(argv) == 4:
         return cmd_classify(argv[2], argv[3])
     return 64

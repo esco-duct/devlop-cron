@@ -44,6 +44,25 @@ jobs:
         env:
           PG_BIN: /usr/lib/postgresql/17/bin
         run: bash tests/restore-drill/run-all.sh
+      - name: Leak direct (script run on a marker-bearing backup, output shown as is)
+        # 合言葉入りの控えで台本を直接流し、画面の出力と要約をそのまま記録に出す(わざと失敗させる)。失敗して終わったら、この段は合格。
+        # 検収はこの run の記録の全体(この段・次の DB の確認の段まで)と要約と注釈を検索し、合言葉が 0 件である事を確かめる。
+        env:
+          PG_BIN: /usr/lib/postgresql/17/bin
+        run: bash tests/restore-drill/leak-direct.sh
+      - name: Stop any throwaway DB and confirm it stopped
+        if: always()
+        run: |
+          set -uo pipefail
+          bad=0
+          for d in "${RUNNER_TEMP}"/leak-direct/w/restore-drill.*/pgdata; do
+            [ -d "$d" ] || continue
+            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" -m immediate stop > /dev/null 2>&1
+            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" status > /dev/null 2>&1
+            [ "$?" -eq 3 ] || bad=1
+          done
+          if [ "$bad" -eq 0 ]; then echo "DB を止めた(止まった事を確認)"; else echo "DB が止まった事を確かめられなかった"; fi
+          test "$bad" -eq 0
       - name: Leak control (this step prints the marker on purpose)
         # 検出器が合言葉を見つけられる事を、この段の記録で示す(検収はこの段の記録を grep して 1 件以上を確かめる)。
         run: echo "leak-control zq9xmarker-row"

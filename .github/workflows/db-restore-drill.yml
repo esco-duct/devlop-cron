@@ -6,9 +6,9 @@ name: DB Restore Drill (manual)
 # 判定・数え方・失敗の分け方は scripts/restore-drill.sh が正典(ここに写さない)。
 #
 # 公開リポの記録はだれでも読める。画面と要約に出すのは、段の名前・合う/合わない・数・理由の番号・日付・空きだけ。
-# 表の名前・行の中身・失敗の文は出さない(DB の記録は台本が作るファイルへだけ書き、最後に消す)。
-# 置き場の名前は、リポジトリの「変数」(DRILL_STORAGE_ACCOUNT / DRILL_CONTAINER)から読む(コードに書かない)。
-# 置き場への命令は list(一覧)と download(取得)だけ。書く・消す・変える命令は使わない。
+# 表の名前・行の中身・失敗の文は出さない(DB の記録と命令の失敗の文は、台本が作るファイルへだけ書く)。
+# 置き場の名前は db-weekly-dump.yml と同じ(そちらが正典)。置き場への命令は list(一覧)と download(取得)だけ。
+# ファイルは消さない: ランナーは 1 回ごとに機械ごと捨てられるため。片付けは「自分の DB を止めて、止まった事を確かめる」だけ。
 #
 # 起動は手動のみ(main だけ・confirm を - から変える・1 回に 1 つ・やり直し実行は不可)。
 on:
@@ -35,20 +35,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      STORAGE_ACCOUNT: ${{ vars.DRILL_STORAGE_ACCOUNT }}
-      CONTAINER: ${{ vars.DRILL_CONTAINER }}
-      DRILL_ROOT: ${{ runner.temp }}/restore-drill-root
+      STORAGE_ACCOUNT: escodevlopbackup
+      CONTAINER: db-dumps
+      DUMP_PREFIX: esco-devlop-db-
       CONFIRM: ${{ inputs.confirm }}
       REF_NAME: ${{ github.ref }}
       RUN_ATTEMPT: ${{ github.run_attempt }}
     steps:
+      - name: Prepare (work folder path)
+        run: |
+          set -euo pipefail
+          echo "DRILL_ROOT=${RUNNER_TEMP}/restore-drill-root" >> "$GITHUB_ENV"
+
       - name: Guard (main only / first attempt only / confirm)
         run: |
           set -euo pipefail
           if [ "$REF_NAME" != "refs/heads/main" ]; then echo "::error::main 以外からは始められません"; exit 1; fi
           if [ "$RUN_ATTEMPT" != "1" ]; then echo "::error::やり直し実行は使えません。新しく Run workflow から始めてください"; exit 1; fi
           if [ "$CONFIRM" != "RUN" ]; then echo "::error::confirm が - のままです。RUN を選んで始めてください"; exit 1; fi
-          if [ -z "$STORAGE_ACCOUNT" ] || [ -z "$CONTAINER" ]; then echo "::error::リポジトリの変数(置き場の名前)が未設定です"; exit 1; fi
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -80,23 +84,40 @@ jobs:
 
       - name: List backups (names stay in a file)
         run: |
-          set -euo pipefail
-          mkdir -p "$DRILL_ROOT/in" "$DRILL_ROOT/meta"
+          set -uo pipefail
+          mkdir -p "$DRILL_ROOT/in" "$DRILL_ROOT/meta" "$DRILL_ROOT/work"
           az storage blob list \
             --account-name "$STORAGE_ACCOUNT" --container-name "$CONTAINER" --auth-mode login \
             --query "[].[name, properties.contentLength]" -o tsv > "$DRILL_ROOT/meta/list.tsv" 2> "$DRILL_ROOT/meta/list.err"
-          python3 -I scripts/restore_drill_lib.py pick "$DRILL_ROOT/meta/list.tsv" "$DRILL_ROOT/meta/pick.kv" > "$DRILL_ROOT/meta/pick.out"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "一覧の取得に失敗・終了値 ${rc}"
+            echo "分け方: 環境が原因 / 次: 自動処理を直し、検収を通して 1 回だけやり直す"
+            exit 1
+          fi
+          python3 -I scripts/restore_drill_lib.py pick "$DRILL_ROOT/meta/list.tsv" "$DRILL_ROOT/meta/pick.kv" "$DUMP_PREFIX" > "$DRILL_ROOT/meta/pick.out" 2> "$DRILL_ROOT/meta/pick.err"
+          rc=$?
           sed -e 's/^found=/見つけた控えの日付の数: /' -e 's/^cur_date=/最新: /' -e 's/^prev_date=/1 つ前: /' "$DRILL_ROOT/meta/pick.out"
-          test "$(grep -c '^cur_date=' "$DRILL_ROOT/meta/pick.out")" = "1"
+          if [ "$rc" -ne 0 ]; then
+            echo "控えが 2 つ見つからない・終了値 ${rc}"
+            echo "分け方: 控えが原因の疑い(週次の取得が止まっていないか担当が確かめる)"
+            exit 1
+          fi
 
       - name: Download the two backups
         run: |
-          set -euo pipefail
+          set -uo pipefail
           for tag in cur prev; do
             name="$(grep "^${tag}_name=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2-)"
             az storage blob download \
               --account-name "$STORAGE_ACCOUNT" --container-name "$CONTAINER" --auth-mode login \
               --name "$name" --file "$DRILL_ROOT/in/${tag}.dump" --only-show-errors -o none 2> "$DRILL_ROOT/meta/dl-${tag}.err"
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "控えの取得に失敗(${tag})・終了値 ${rc}"
+              echo "分け方: 環境が原因 / 次: 自動処理を直し、検収を通して 1 回だけやり直す"
+              exit 1
+            fi
           done
           echo "控えを 2 つ取得した"
 
@@ -104,20 +125,23 @@ jobs:
         run: |
           set -uo pipefail
           kv() { grep "^$1=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2-; }
-          mkdir -p "$DRILL_ROOT/work"
           bash scripts/restore-drill.sh run --pg-bin /usr/lib/postgresql/17/bin --work-base "$DRILL_ROOT/work" \
             --cur "$DRILL_ROOT/in/cur.dump" "$(kv cur_date)" "$(kv cur_size)" \
             --prev "$DRILL_ROOT/in/prev.dump" "$(kv prev_date)" "$(kv prev_size)"
 
-      - name: Cleanup and count what is left
+      - name: Stop the throwaway DB and confirm it stopped
         if: always()
         run: |
           set -uo pipefail
-          if [ -d "$DRILL_ROOT" ]; then find "$DRILL_ROOT" -mindepth 1 -delete 2>/dev/null; fi
-          left=0
-          if [ -d "$DRILL_ROOT" ]; then left="$(find "$DRILL_ROOT" -mindepth 1 | wc -l | tr -d ' ')"; fi
-          echo "片付け(流れの最後): 残りのファイル・フォルダ ${left} 件"
-          test "$left" = "0"
+          bad=0
+          for d in "${DRILL_ROOT:-/nonexistent}"/work/restore-drill.*/pgdata; do
+            [ -d "$d" ] || continue
+            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" -m immediate stop > /dev/null 2>&1
+            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" status > /dev/null 2>&1
+            [ "$?" -eq 3 ] || bad=1
+          done
+          if [ "$bad" -eq 0 ]; then echo "DB を止めた(止まった事を確認)・ファイルは機械と一緒に捨てられる"; else echo "DB が止まった事を確かめられなかった"; fi
+          test "$bad" -eq 0
 
       - name: Notify Teams on failure / timeout / cancel
         if: ${{ failure() || cancelled() }}
