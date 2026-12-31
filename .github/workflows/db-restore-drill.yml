@@ -1,0 +1,161 @@
+name: DB Restore Drill (manual)
+
+# 週次の控え(db-weekly-dump が置いた pg_dump のファイル)のうち、日付の新しい 2 つを、
+# 使い捨ての空の DB(ランナーの中だけ・外の口なし)へ 1 つずつ戻して数える「戻す訓練」。
+# 本番の DB へはつながない(本番の接続の値を一切持たない・つなぎ先は台本が作る機械の中の口だけ)。
+# 判定・数え方・結果の 2 つ(合格 / 合格と言えない)は scripts/restore-drill.sh が正典(ここに写さない)。
+#
+# 公開リポの記録はだれでも読める。画面と要約に出すのは、段の名前・合う/合わない・数・理由の番号・日付・空きだけ。
+# 表の名前・行の中身・失敗の文は出さない(DB の記録と命令の失敗の文は、台本が作るファイルへだけ書く)。
+# 置き場の名前は db-weekly-dump.yml と同じ(そちらが正典)。置き場への命令は list(一覧)と download(取得)だけ。
+# この試しは GitHub が 1 回ごとに用意する機械(ubuntu-latest)の上だけで動き、終わると機械ごと捨てられる。だから消す命令は置かない(片付けは「自分の DB を止めて、止まった事を確かめる」だけ)。使い回す自前の機械では動かさない。
+#
+# 起動は手動のみ(main だけ・confirm を - から変える・1 回に 1 つ・やり直し実行は不可)。
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "戻す訓練を始める時は RUN を選ぶ(- のままでは止まります)"
+        type: choice
+        options:
+          - "-"
+          - RUN
+        default: "-"
+
+concurrency:
+  group: db-restore-drill
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      STORAGE_ACCOUNT: escodevlopbackup
+      CONTAINER: db-dumps
+      DUMP_PREFIX: esco-devlop-db-
+      CONFIRM: ${{ inputs.confirm }}
+      REF_NAME: ${{ github.ref }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+    steps:
+      - name: Prepare (work folder path)
+        run: |
+          set -euo pipefail
+          echo "DRILL_ROOT=${RUNNER_TEMP}/restore-drill-root" >> "$GITHUB_ENV"
+
+      - name: Guard (main only / first attempt only / confirm)
+        run: |
+          set -euo pipefail
+          if [ "$REF_NAME" != "refs/heads/main" ]; then echo "::error::main 以外からは始められません"; exit 1; fi
+          if [ "$RUN_ATTEMPT" != "1" ]; then echo "::error::やり直し実行は使えません。新しく Run workflow から始めてください"; exit 1; fi
+          if [ "$CONFIRM" != "RUN" ]; then echo "::error::confirm が - のままです。RUN を選んで始めてください"; exit 1; fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install PostgreSQL 17 (server for the throwaway DB)
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-17 postgresql-client-17
+          # 入れると自動で起動する設定になるため、入れた直後に止めて無効にする(使うのは台本が作る口だけ)
+          sudo systemctl stop postgresql || true
+          sudo systemctl disable postgresql || true
+          /usr/lib/postgresql/17/bin/pg_restore --version
+
+      - name: List backups (names stay in a file)
+        run: |
+          set -uo pipefail
+          # GitHub は run を bash -e で流す。失敗を受ける命令は、すべて || rc=$? の形で書く
+          mkdir -p "$DRILL_ROOT/in" "$DRILL_ROOT/meta" "$DRILL_ROOT/work"
+          rc=0
+          az storage blob list \
+            --account-name "$STORAGE_ACCOUNT" --container-name "$CONTAINER" --auth-mode login \
+            --query "[].[name, properties.contentLength]" -o tsv > "$DRILL_ROOT/meta/list.tsv" 2> "$DRILL_ROOT/meta/list.err" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "一覧の取得に失敗・終了値 ${rc}"
+            echo "結果: 合格と言えない(途中で止まった・測れない) / 次: やり直さない。担当へ回し、担当が確かめる。原因はここでは決めない"
+            exit 1
+          fi
+          rc=0
+          python3 -I scripts/restore_drill_lib.py pick "$DRILL_ROOT/meta/list.tsv" "$DRILL_ROOT/meta/pick.kv" "$DUMP_PREFIX" > "$DRILL_ROOT/meta/pick.out" 2> "$DRILL_ROOT/meta/pick.err" || rc=$?
+          sed -e 's/^found=/見つけた控えの日付の数: /' -e 's/^cur_date=/最新: /' -e 's/^prev_date=/1 つ前: /' "$DRILL_ROOT/meta/pick.out" || true
+          if [ "$rc" -ne 0 ]; then
+            echo "控えが 2 つ見つからない・終了値 ${rc}"
+            echo "結果: 合格と言えない(途中で止まった・測れない) / 次: やり直さない。担当へ回し、担当が確かめる。原因はここでは決めない"
+            exit 1
+          fi
+
+      - name: Download the two backups
+        run: |
+          set -uo pipefail
+          for tag in cur prev; do
+            name="$(grep "^${tag}_name=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2- || true)"
+            rc=0
+            if [ -z "$name" ]; then rc=66; else
+              az storage blob download \
+                --account-name "$STORAGE_ACCOUNT" --container-name "$CONTAINER" --auth-mode login \
+                --name "$name" --file "$DRILL_ROOT/in/${tag}.dump" --only-show-errors -o none 2> "$DRILL_ROOT/meta/dl-${tag}.err" || rc=$?
+            fi
+            if [ "$rc" -ne 0 ]; then
+              echo "控えの取得に失敗(${tag})・終了値 ${rc}"
+              echo "結果: 合格と言えない(途中で止まった・測れない) / 次: やり直さない。担当へ回し、担当が確かめる。原因はここでは決めない"
+              exit 1
+            fi
+          done
+          echo "控えを 2 つ取得した"
+
+      - name: Run restore drill
+        run: |
+          set -uo pipefail
+          kv() { grep "^$1=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2- || true; }
+          for key in cur_date cur_size prev_date prev_size; do
+            if [ -z "$(kv "$key")" ]; then echo "控えの情報が欠けている(${key})・始めずに止まる"; exit 1; fi
+          done
+          bash scripts/restore-drill.sh run --pg-bin /usr/lib/postgresql/17/bin --work-base "$DRILL_ROOT/work" \
+            --cur "$DRILL_ROOT/in/cur.dump" "$(kv cur_date)" "$(kv cur_size)" \
+            --prev "$DRILL_ROOT/in/prev.dump" "$(kv prev_date)" "$(kv prev_size)"
+
+      - name: Stop the throwaway DB and confirm it stopped
+        if: always()
+        run: |
+          set -uo pipefail
+          bad=0
+          found=0
+          for d in "${DRILL_ROOT:-/nonexistent}"/work/restore-drill.*/pgdata; do
+            [ -d "$d" ] || continue
+            found=$((found + 1))
+            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" -m immediate stop > /dev/null 2>&1 || true
+            st=0
+            /usr/lib/postgresql/17/bin/pg_ctl -D "$d" status > /dev/null 2>&1 || st=$?
+            [ "$st" -eq 3 ] || bad=1
+          done
+          if [ "$found" -eq 0 ]; then echo "DB の場所が見つからなかった(起動していなかったか、場所を確かめられなかった)。止まった事は確認していない"
+          elif [ "$bad" -eq 0 ]; then echo "DB は止まっている(${found} 件・止まった事を確認)・ファイルは機械と一緒に捨てられる"
+          else echo "結果: 合格と言えない(途中で止まった・測れない): DB が止まった事を確かめられなかった"; fi
+          test "$bad" -eq 0
+
+      - name: Notify Teams on failure / timeout / cancel
+        if: ${{ failure() || cancelled() }}
+        uses: esco-duct/devlop-cron/.github/actions/notify-failure@main
+        with:
+          webhook-url: ${{ secrets.MONITORING_TEAMS_WEBHOOK_URL }}
