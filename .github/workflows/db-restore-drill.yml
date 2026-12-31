@@ -128,6 +128,9 @@ jobs:
         run: |
           set -uo pipefail
           kv() { grep "^$1=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2- || true; }
+          for key in cur_date cur_size prev_date prev_size; do
+            if [ -z "$(kv "$key")" ]; then echo "控えの情報が欠けている(${key})・確認できないので始めずに止まる"; exit 1; fi
+          done
           bash scripts/restore-drill.sh run --pg-bin /usr/lib/postgresql/17/bin --work-base "$DRILL_ROOT/work" \
             --cur "$DRILL_ROOT/in/cur.dump" "$(kv cur_date)" "$(kv cur_size)" \
             --prev "$DRILL_ROOT/in/prev.dump" "$(kv prev_date)" "$(kv prev_size)"

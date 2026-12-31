@@ -131,6 +131,23 @@ def check_script(text_script, text_lib):
     return v
 
 
+def check_guards(text_script):
+    """「失敗・確認できない・空」が合格に化けないための確認が、台本に残っている事。"""
+    v = []
+    for need, why in (
+        ('[ "$ntab" != "$nuniq" ]', "行数ファイルの重複なし・目次との一致の確認"),
+        ('[ "$trc" -ne 0 ]', "記録の切り出しの終了値の確認"),
+        ("'la=' ||", "外の口の設定を聞けた印"),
+        ('parsed)" != "1"', "解析できた印の確認"),
+        ("|| wrc=$?", "行数の書き出しの終了値の受け取り"),
+        ("|| crc=$?", "戻した DB の数の取得の終了値の受け取り"),
+        ("MAX_GAP_DAYS", "前の週との間隔の決まり"),
+    ):
+        if need not in text_script:
+            v.append("確認が無い: %s" % why)
+    return v
+
+
 def check_nodelete(texts):
     """ファイルを消す命令が 1 つも無い事(片付けは DB を止めるだけ)。texts は {名前: 本文}"""
     v = []
@@ -166,6 +183,7 @@ def main():
     expect("本物の手動ワークフローが検査を通る", check_real(real) == [])
     expect("試験ワークフローが検査を通る", check_test(test) == [])
     expect("台本が検査を通る", check_script(script, lib) == [])
+    expect("化けない確認が台本に在る", check_guards(script) == [])
     files = {"real": real, "test": test, "script": script, "lib": lib}
     for rel in ("tests/restore-drill/run-all.sh", "tests/restore-drill/fixture.sh", "tests/restore-drill/leak-direct.sh"):
         files[rel] = read(rel)
@@ -202,6 +220,9 @@ def main():
     mut("試験に Azure ログイン", check_test, test, R("      - name: Install PostgreSQL 17", "      - uses: azure/login@v2\n      - name: Install PostgreSQL 17"))
     mut("試験の権限を増やす", check_test, test, R("contents: read", "contents: write"))
     mut("台本に set -x", lambda t: check_script(t, lib), script, R("set -uo pipefail", "set -uox pipefail"))
+    mut("行数の照合を外す", check_guards, script, R('[ "$ntab" != "$nuniq" ]', 'false'))
+    mut("切り出しの終了値を見ない", check_guards, script, R('[ "$trc" -ne 0 ]', 'false'))
+    mut("外の口の設定の印を見ない", check_guards, script, R("'la=' ||", "'' ||"))
     mut("台本に表の名前の直書き", lambda t: check_script(t, lib), script, R("FROM pg_class c JOIN", "FROM public.sample_tbl, pg_class c JOIN"))
 
     mut("消す命令を足す", lambda t: check_nodelete({"x": t}), script, R("set -uo pipefail", "set -uo pipefail\nfind /x " + DEL_WORDS[0]))

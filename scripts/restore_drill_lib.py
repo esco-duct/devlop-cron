@@ -75,6 +75,7 @@ SQLSTATE = re.compile(r"^([0-9A-Z]{5}) (ERROR|FATAL|PANIC|WARNING):")
 
 
 def cmd_sqlstate(path):
+    """parsed=1 は「読めて解析できた」印。読めない時は parsed=0 で終了値 3(空の記録=件数 0 とは分ける)。"""
     c = Counter()
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -83,7 +84,9 @@ def cmd_sqlstate(path):
                 if m:
                     c[(m.group(1), m.group(2))] += 1
     except OSError:
-        pass
+        print("parsed=0")
+        return 3
+    print("parsed=1")
     errs = sum(v for (code, lvl), v in c.items() if lvl != "WARNING")
     warns = sum(v for (code, lvl), v in c.items() if lvl == "WARNING")
     print("errors=%d" % errs)
@@ -110,7 +113,13 @@ def read_tsv(path):
 
 
 def cmd_compare(prev_path, cur_path):
-    prev, cur = read_tsv(prev_path), read_tsv(cur_path)
+    """parsed=1 は「2 つとも読めて解析できた」印。読めない・数でない値が在る時は parsed=0 で終了値 3。"""
+    try:
+        prev, cur = read_tsv(prev_path), read_tsv(cur_path)
+    except (OSError, ValueError):
+        print("parsed=0")
+        return 3
+    print("parsed=1")
     names = sorted(set(prev) | set(cur))
     rank = {n: i + 1 for i, n in enumerate(names)}
     missing = sorted(rank[n] for n in prev if n not in cur)
@@ -181,7 +190,7 @@ def cmd_restoreerr(path):
                 other += 1
     except OSError:
         print("other=-1")
-        return 0
+        return 3
     print("other=%d" % other)
     return 0
 

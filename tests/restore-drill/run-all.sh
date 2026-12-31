@@ -45,7 +45,7 @@ drill() {
   in="$(mktemp -d "$T/in.XXXXXX")"
   cp "$FIX/$cur" "$in/c.dump"; cp "$FIX/$prev" "$in/p.dump"
   env -i PATH="$PATH" HOME="$HOME" GITHUB_STEP_SUMMARY="$OUTD/$nm.summary" bash "$sc" run --pg-bin "$PGB" --work-base "$SHORT" \
-    --today "${TODAY:-20261229}" --cur "$in/c.dump" 20261227 "$(wc -c < "$in/c.dump" | tr -d ' ')" --prev "$in/p.dump" 20261220 "$(wc -c < "$in/p.dump" | tr -d ' ')" > "$OUTD/$nm.txt" 2>&1
+    --today "${TODAY:-20261229}" --cur "$in/c.dump" 20261227 "$(wc -c < "$in/c.dump" | tr -d ' ')" --prev "$in/p.dump" "${PREV_DATE:-20261220}" "$(wc -c < "$in/p.dump" | tr -d ' ')" > "$OUTD/$nm.txt" 2>&1
   echo $? > "$OUTD/$nm.rc"
   echo "$in" > "$OUTD/$nm.in"
 }
@@ -182,6 +182,57 @@ mutchk "分け方を全部環境にすると i が落ちる" has mi "分け方: 
 m="$(mutscript cnt "s#k.contype IN (.p.,.u.,.x.) AND c.relnamespace#k.contype IN ('p') AND c.relnamespace#")"
 drill "$m" mc good-cur.dump good-prev.dump
 mutchk "制約の数え方を変えると a が落ちる" test "$(rc_of mc)" != 0
+
+# --- 「失敗・確認できない・空」が合格に化けない事(作り物の故障を入れる。fault = 故障を入れた写し) ---
+# 行数の書き出しが途中で止まる(終了値は成功のまま・ファイルは途中まで)
+m="$(mutscript rp 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; head -n 1 "$out" > "$out.p"; cat "$out.p" > "$out"#')"
+drill "$m" rp good-cur.dump good-prev.dump
+chk "途中までの行数ファイルは使わず不合格" test "$(rc_of rp)" = 1
+chk "途中までと出る" has rp "数えられなかった・途中まで"
+chk "途中までなら合格とは言わない" hasnt rp "結果: 合格"
+m="$(mutscript rp2 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; return 1#')"
+drill "$m" rp2 good-cur.dump good-prev.dump
+chk "書き出しの終了値が失敗なら、中身が全部在っても不合格" test "$(rc_of rp2)" = 1
+chk "終了値の失敗でも「数えられなかった」と出る" has rp2 "数えられなかった・途中まで"
+# 直す前の形(目次の表の数との照合を外す)だと、途中までのファイルが通ってしまう事
+m="$(mutscript rp3 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; head -n 1 "$out" > "$out.p"; cat "$out.p" > "$out"#;s# || \[ "$ntab" != "$(kv "$WORK/toc-$tag.kv" tables)" \]##')"
+drill "$m" rp3 good-cur.dump good-prev.dump
+mutchk "表の数の照合を外すと、途中までの行数が合格してしまう(検出)" test "$(rc_of rp3)" = 0
+# サーバーの記録の切り出しに失敗
+m="$(mutscript sx 's#tail -n +"$((before_lines + 1))" "$LOGD/server.log"#false#')"
+drill "$m" sx good-cur.dump good-prev.dump
+chk "記録の切り出しの失敗は不合格" test "$(rc_of sx)" = 1
+chk "切り出しの失敗の文" has sx "失敗の記録を取れない・読めない"
+chk "切り出しの失敗なら合格とは言わない" hasnt sx "結果: 合格"
+m="$(mutscript sx2 's#tail -n +"$((before_lines + 1))" "$LOGD/server.log"#false#;s# \[ "$trc" -ne 0 \] ||# false ||#')"
+drill "$m" sx2 good-cur.dump good-prev.dump
+mutchk "切り出しの終了値を見ないと、確認できない物が合格してしまう(検出)" test "$(rc_of sx2)" = 0
+# 記録が読めない(解析の失敗)
+m="$(mutscript sp 's#sqlstate "$LOGD/restore-$tag.srv"#sqlstate "$LOGD/none.srv"#')"
+drill "$m" sq good-cur.dump good-prev.dump
+chk "記録が読めない時は不合格" test "$(rc_of sq)" = 1
+chk "読めない時の文" has sq "失敗の記録を取れない・読めない"
+# 命令自身の出力が読めない
+m="$(mutscript re 's#restoreerr "$LOGD/restore-$tag.err"#restoreerr "$LOGD/none.err"#')"
+drill "$m" re good-cur.dump good-prev.dump
+chk "命令自身の出力が読めない時は不合格" test "$(rc_of re)" = 1
+# SHOW の失敗(外の口の設定を聞けない)
+m="$(mutscript sh "s#current_setting('listen_addresses')#current_setting('no_such_setting_x')#")"
+drill "$m" sh good-cur.dump good-prev.dump
+chk "外の口の設定を聞けない時は止まる(合格しない)" test "$(rc_of sh)" = 1
+chk "聞けなかった文" has sh "外の口の設定を聞けなかった"
+chk "聞けなくても後ろへ進まない" hasnt sh "4 戻す"
+# 週の抜け(間隔が決めた日数を超える)
+PREV_DATE=20261201 drill "$SCRIPT" gp good-cur.dump good-prev.dump
+chk "間隔が長いと、戻し・数えの後で不合格(終了値 1)" test "$(rc_of gp)" = 1
+chk "実際に比べた日付と間隔が出る" has gp "8 比べた日付: 20261201 と 20261227(間隔 26 日"
+chk "前の週と比べられないと出る" has gp "8 前の週と比べられない"
+chk "合格とは言わない" hasnt gp "結果: 合格"
+chk "戻しと数えは最後までできている" has gp "4 戻す(prev): 最後まで"
+chk "通常の週(間隔 7 日)は比べた日付と間隔が出て合格する" has a "8 比べた日付: 20261220 と 20261227(間隔 7 日"
+m="$(mutscript gm 's#^MAX_GAP_DAYS=10#MAX_GAP_DAYS=999#')"
+PREV_DATE=20261201 drill "$m" gm good-cur.dump good-prev.dump
+mutchk "間隔の決まりを外すと、抜けた週が「前の週」として合格してしまう(検出)" test "$(rc_of gm)" = 0
 gend drill
 
 # ===== target(つなぎ先が固定・外の口が無い) =====
