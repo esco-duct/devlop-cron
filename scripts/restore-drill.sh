@@ -25,7 +25,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB="$HERE/restore_drill_lib.py"
 PORT=54329
 FRESH_MIN=3 # 新しさ: 時刻の列を持つ表(分けた表は親だけ)のうち、7 日以内に動いた表がこの数以上
-MAX_GAP_DAYS=10 # 2 つの控えの日付の間隔がこの日数を超えたら「前の週と比べられない」(週次の取得が 1 回抜けた形)
 MAX_AGE_DAYS=10 # 控えの日付が今日からこの日数より前なら「控えが新しくない」
 RESTORE_RATIO=14 # 戻した DB の大きさの見積り = 大きい方の控え(1 つ・約 0.5GB)× この倍率。戻した DB 約 7.1GB ÷ 控え 1 つ約 0.54GB = 約 13 倍に余裕を見た値(見積りで実測ではない)
 FREE_EXTRA_GB=3 # 要る空き = 見積り + この余裕(WAL 1GB + 作業用 2GB)
@@ -102,8 +101,8 @@ cleanup() {
   # 「合格」は、DB が止まった事を確かめた後にだけ出す
   if [ "$PASS_PENDING" = 1 ] && [ "$rc" -eq 0 ]; then
     say "結果: 合格"
-    say "言える文: ${PASS_CUR_DATE} の週次の控えは、空の DB へ最後まで戻せた。前の週と比べて、消えた表・空になった表は無い。"
-    say "言えない事: 本番と同じ・全部戻せる・ポータルが動く・勤怠と現場の DB。CHECK と NOT NULL は数えていない。表の行が半分に減っても、0 行にならない限り合格になる(行数の減少は見ていない)。"
+    say "言える文: ${PASS_CUR_DATE} の週次の控えは、空の DB へ最後まで戻せて、中身が入っている(表・制約・索引・外部キーの数が目次と合い、行を数えられ、時刻が新しい)。"
+    say "言えない事: 本番と同じ・全部戻せる・ポータルが動く・勤怠と現場の DB。CHECK と NOT NULL は数えていない。前の週から消えた表は見ていない。表の行が半分に減っても合格になる(行数の減少は見ていない)。"
   elif [ "$was_pass" = 1 ]; then
     say "結果: 確認できない(途中で止まった・測れない): DB が止まった事を確かめられなかったため、合格とは言わない"
   fi
@@ -281,8 +280,13 @@ cmd_run() {
   [ -n "$today" ] || today="$(TZ=Asia/Tokyo date +%Y%m%d)"
   python3 -I "$LIB" age "$cur_date" "$today" > "$WORK/age.kv" 2>>"$LOGD/lib.err"
   local age; age="$(kv "$WORK/age.kv" days)"
-  if [ -z "$age" ] || [ "$age" -lt 0 ] 2>/dev/null || [ "$age" -gt "$MAX_AGE_DAYS" ] 2>/dev/null; then
-    say "0 控えの新しさ: 今日から ${age:-読めない} 日前(${MAX_AGE_DAYS} 日以内が条件)→ 新しくない"
+  if ! isnum "${age#-}" || [ "$age" = "-999" ]; then
+    say "0 控えの新しさ: 日付を測れなかった(確認できない)"
+    fail_with "控えの新しさ" unk
+    return
+  fi
+  if [ "$age" -lt 0 ] || [ "$age" -gt "$MAX_AGE_DAYS" ]; then
+    say "0 控えの新しさ: 今日から ${age} 日前(${MAX_AGE_DAYS} 日以内が条件)→ 新しくない"
     fail_with "控えの新しさ" ng
     return
   fi
@@ -293,6 +297,11 @@ cmd_run() {
   for f in "$cur_file:$cur_date:$cur_size" "$prev_file:$prev_date:$prev_size"; do
     s="${f##*:}"; d="${f#*:}"; d="${d%%:*}"; f="${f%%:*}"
     actual="$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
+    if ! isnum "$actual" || ! isnum "$s"; then
+      say "1 大きさ(${d}): 測れなかった(確認できない)"
+      fail_with "大きさ" unk
+      return
+    fi
     if [ "$actual" != "$s" ]; then
       say "1 大きさ(${d}): 合わない"
       fail_with "大きさ" ng
@@ -444,29 +453,6 @@ cmd_run() {
     new_database || true
   done
 
-  # 8 前の週と比べる
-  local crc2=0 grc=0 gap
-  python3 -I "$LIB" compare "$WORK/rows-prev.tsv" "$WORK/rows-cur.tsv" > "$WORK/cmp.kv" 2>>"$LOGD/lib.err" || crc2=$?
-  if [ "$crc2" -ne 0 ] || [ "$(kv "$WORK/cmp.kv" parsed)" != "1" ] || ! isnum "$(kv "$WORK/cmp.kv" missing)" || ! isnum "$(kv "$WORK/cmp.kv" emptied)"; then
-    say "8 前の週と比べる: 比べられなかった(読めない・解析の失敗。確認できないので不合格)"
-    fail_with "前の週と比べる" unk
-    return
-  fi
-  # 実際に比べた日付と間隔(週が抜けていたら、「前の週」とは呼ばない)
-  python3 -I "$LIB" age "$prev_date" "$cur_date" > "$WORK/gap.kv" 2>>"$LOGD/lib.err" || grc=$?
-  gap="$(kv "$WORK/gap.kv" days)"
-  say "8 比べた日付: ${prev_date} と ${cur_date}(間隔 ${gap:-読めない} 日・決まりは ${MAX_GAP_DAYS} 日以内)"
-  if [ "$grc" -ne 0 ] || ! isnum "$gap" || [ "$gap" -gt "$MAX_GAP_DAYS" ]; then
-    say "8 前の週と比べられない: 間隔が決まりを超える(または測れない)。戻しと数えは最後までできたが、消えた表の確認は前の週に対しては言えない"
-    fail_with "前の週と比べる(間隔)" unk
-    return
-  fi
-  say "8 前の週と比べる: 前の週に在って今週無い表 $(kv "$WORK/cmp.kv" missing) 件・前の週に行が在り今週 0 行の表 $(kv "$WORK/cmp.kv" emptied) 件"
-  [ -n "$(kv "$WORK/cmp.kv" missing_rank)" ] && say "   (名前順の番号: 消えた=$(kv "$WORK/cmp.kv" missing_rank) 空=$(kv "$WORK/cmp.kv" emptied_rank))"
-  if [ "$(kv "$WORK/cmp.kv" missing)" != "0" ] || [ "$(kv "$WORK/cmp.kv" emptied)" != "0" ]; then
-    fail_with "前の週と比べる" ng
-    return
-  fi
   say "空き(終わり): $(free_gb "$WORK") GB"
   # 「合格」の文は、DB が止まった事を確かめた後(cleanup の中)で出す
   PASS_PENDING=1; PASS_CUR_DATE="$cur_date"

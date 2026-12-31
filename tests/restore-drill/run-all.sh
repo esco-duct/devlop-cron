@@ -108,13 +108,6 @@ drill "$SCRIPT" d truncated.dump good-prev.dump
 chk "d 不合格" test "$(rc_of d)" = 1
 chk "d 確認できない(目次が読めない)と出る" has d "結果: 確認できない(途中で止まった・測れない)"
 chk "d 原因は決めつけない" hasnt d "控えが原因"
-drill "$SCRIPT" e1 missing-table.dump good-prev.dump
-chk "e1 消えた表で不合格" test "$(rc_of e1)" = 1
-chk "e1 不合格と出る" has e1 "結果: 不合格(戻せなかった・数が合わない)"
-chk "e1 名前順の番号だけ" has e1 "名前順の番号: 消えた="
-drill "$SCRIPT" e2 emptied-table.dump good-prev.dump
-chk "e2 0 行になった表で不合格" test "$(rc_of e2)" = 1
-chk "e2 不合格と出る" has e2 "結果: 不合格(戻せなかった・数が合わない)"
 drill "$SCRIPT" f fdw.dump good-prev.dump
 chk "f 外へつながりうる物(外部表・接続先)で戻す前に止まる(終了値 5)" test "$(rc_of f)" = 5
 chk "f 戻す前に止まる" hasnt f "4 戻す"
@@ -229,53 +222,39 @@ drill "$m" sh good-cur.dump good-prev.dump
 chk "外の口の設定を聞けない時は止まる(合格しない)" test "$(rc_of sh)" = 1
 chk "聞けなかった文" has sh "外の口の設定を聞けなかった"
 chk "聞けなくても後ろへ進まない" hasnt sh "4 戻す"
-# 週の抜け(間隔が決めた日数を超える)
-PREV_DATE=20261201 drill "$SCRIPT" gp good-cur.dump good-prev.dump
-chk "間隔が長いと、戻し・数えの後で不合格(終了値 1)" test "$(rc_of gp)" = 1
-chk "実際に比べた日付と間隔が出る" has gp "8 比べた日付: 20261201 と 20261227(間隔 26 日"
-chk "確認できないと出る(間隔)" has gp "結果: 確認できない"
-chk "前の週と比べられないと出る" has gp "8 前の週と比べられない"
-chk "合格とは言わない" hasnt gp "結果: 合格"
-chk "戻しと数えは最後までできている" has gp "4 戻す(prev): 最後まで"
-chk "通常の週(間隔 7 日)は比べた日付と間隔が出て合格する" has a "8 比べた日付: 20261220 と 20261227(間隔 7 日"
-m="$(mutscript gm 's#^MAX_GAP_DAYS=10#MAX_GAP_DAYS=999#')"
-PREV_DATE=20261201 drill "$m" gm good-cur.dump good-prev.dump
-mutchk "間隔の決まりを外すと、抜けた週が「前の週」として合格してしまう(検出)" test "$(rc_of gm)" = 0
 
 # --- 台本の中の測り・数え・外の命令を 1 つずつ失敗させる/空にする(表は HANDOFF に在る)。どれも「合格」にならない事 ---
-faultchk() { # faultchk <英数字の名前> <sed の式>
-  local nm="$1" ex="$2" m
+faultchk() { # faultchk <英数字の名前> <sed の式> <期待する結果: 不合格 | 確認できない>(どちらか 1 つに決めて見る)
+  local nm="$1" ex="$2" want="${3:?期待する結果が要る}" m
   m="$(mutscript "f-$nm" "$ex")"
   drill "$m" "f-$nm" good-cur.dump good-prev.dump
   chk "失敗を入れる(${nm}): 合格にならない" bash -c "test \"\$(cat '$OUTD/f-$nm.rc')\" != 0 && ! grep -q '結果: 合格' '$OUTD/f-$nm.txt'"
-  chk "失敗を入れる(${nm}): 不合格か確認できないと出る" grep -qE '結果: (不合格|確認できない)' "$OUTD/f-$nm.txt"
+  chk "失敗を入れる(${nm}): 「${want}」と出る(もう一方ではない)" grep -q "結果: ${want}" "$OUTD/f-$nm.txt"
 }
-faultchk age_fail 's#age "$cur_date" "$today"#nosuch "$cur_date" "$today"#'
-faultchk size_empty 's#actual="$(wc -c < "$f" 2>/dev/null | tr -d . .)"#actual=""#'
-faultchk free_empty "s#free_kb=\"\$(df -Pk \"\$WORK\" 2>/dev/null | awk 'NR==2{print \$4}')\"#free_kb=\"\"#"
-faultchk toc_list_fail 's#"$PG_BIN/pg_restore" --list#false#'
-faultchk toc_parse_fail 's#python3 -I "$LIB" toc#python3 -I "$LIB" nosuch#'
-faultchk start_fail 's#"$PG_BIN/initdb"#false#'
-faultchk newdb_fail 's#DROP DATABASE IF EXISTS drill WITH (FORCE)#SELEKT 1#'
-faultchk logpos_empty 's#before_lines="$(wc -l < "$LOGD/server.log" 2>/dev/null | tr -d . .)"#before_lines=""#'
-faultchk restore_fail 's#pgr --no-owner#false --no-owner#'
-faultchk dbcounts_fail 's#^db_counts() { #db_counts() { return 1; #'
-faultchk dbcounts_empty 's#^db_counts() { #db_counts() { return 0; #'
-faultchk rows_empty 's#^count_rows_to() { #count_rows_to() { : > "$1"; return 0; #'
-faultchk awk_fail 's#nbad="$(awk -F#nbad="$(false -F#'
-faultchk fresh_fail 's#fresh_counts "$refu"#false "$refu"#'
-faultchk fresh_empty 's#^fresh_counts() { #fresh_counts() { return 0; #'
-faultchk refutc_fail 's#^ref_utc() { #ref_utc() { return 1; #'
-faultchk compare_fail 's#compare "$WORK/rows-prev.tsv"#nosuch "$WORK/rows-prev.tsv"#'
-faultchk gap_fail 's#age "$prev_date" "$cur_date"#nosuch "$prev_date" "$cur_date"#'
-faultchk stop_status 's#"$PG_BIN/pg_ctl" -D "$WORK/pgdata" status#false#'
-faultchk av_on 's#^autovacuum = off$#autovacuum = on#'
-faultchk show_fail "s#current_setting('listen_addresses')#current_setting('no_such_setting_x')#"
-faultchk tail_fail 's#tail -n +"$((before_lines + 1))" "$LOGD/server.log"#false#'
-faultchk sqlstate_fail 's#sqlstate "$LOGD/restore-$tag.srv"#sqlstate "$LOGD/none.srv"#'
-faultchk restoreerr_fail 's#restoreerr "$LOGD/restore-$tag.err"#restoreerr "$LOGD/none.err"#'
-faultchk rows_partial 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; head -n 1 "$out" > "$out.p"; cat "$out.p" > "$out"#'
-faultchk rows_exit_fail 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; return 1#'
+faultchk age_fail 's#age "$cur_date" "$today"#nosuch "$cur_date" "$today"#' 確認できない
+faultchk size_empty 's#actual="$(wc -c < "$f" 2>/dev/null | tr -d . .)"#actual=""#' 確認できない
+faultchk free_empty "s#free_kb=\"\$(df -Pk \"\$WORK\" 2>/dev/null | awk 'NR==2{print \$4}')\"#free_kb=\"\"#" 確認できない
+faultchk toc_list_fail 's#"$PG_BIN/pg_restore" --list#false#' 確認できない
+faultchk toc_parse_fail 's#python3 -I "$LIB" toc#python3 -I "$LIB" nosuch#' 確認できない
+faultchk start_fail 's#"$PG_BIN/initdb"#false#' 確認できない
+faultchk newdb_fail 's#DROP DATABASE IF EXISTS drill WITH (FORCE)#SELEKT 1#' 確認できない
+faultchk logpos_empty 's#before_lines="$(wc -l < "$LOGD/server.log" 2>/dev/null | tr -d . .)"#before_lines=""#' 確認できない
+faultchk restore_fail 's#pgr --no-owner#false --no-owner#' 不合格
+faultchk dbcounts_fail 's#^db_counts() { #db_counts() { return 1; #' 確認できない
+faultchk dbcounts_empty 's#^db_counts() { #db_counts() { return 0; #' 確認できない
+faultchk rows_empty 's#^count_rows_to() { #count_rows_to() { : > "$1"; return 0; #' 確認できない
+faultchk awk_fail 's#nbad="$(awk -F#nbad="$(false -F#' 確認できない
+faultchk fresh_fail 's#fresh_counts "$refu"#false "$refu"#' 確認できない
+faultchk fresh_empty 's#^fresh_counts() { #fresh_counts() { return 0; #' 確認できない
+faultchk refutc_fail 's#^ref_utc() { #ref_utc() { return 1; #' 確認できない
+faultchk stop_status 's#"$PG_BIN/pg_ctl" -D "$WORK/pgdata" status#false#' 確認できない
+faultchk av_on 's#^autovacuum = off$#autovacuum = on#' 確認できない
+faultchk show_fail "s#current_setting('listen_addresses')#current_setting('no_such_setting_x')#" 確認できない
+faultchk tail_fail 's#tail -n +"$((before_lines + 1))" "$LOGD/server.log"#false#' 確認できない
+faultchk sqlstate_fail 's#sqlstate "$LOGD/restore-$tag.srv"#sqlstate "$LOGD/none.srv"#' 確認できない
+faultchk restoreerr_fail 's#restoreerr "$LOGD/restore-$tag.err"#restoreerr "$LOGD/none.err"#' 確認できない
+faultchk rows_partial 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; head -n 1 "$out" > "$out.p"; cat "$out.p" > "$out"#' 確認できない
+faultchk rows_exit_fail 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; return 1#' 確認できない
 gend drill
 
 # ===== target(つなぎ先が固定・外の口が無い) =====

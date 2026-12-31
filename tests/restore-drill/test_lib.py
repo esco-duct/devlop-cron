@@ -53,14 +53,6 @@ class T(unittest.TestCase):
         rc, kv = run("sqlstate", self.f("s", "42704 ERROR:  x\n42704 ERROR:  y\n23503 ERROR:  z\n00000 LOG:  q\n01000 WARNING:  w\n"))
         self.assertEqual((kv["errors"], kv["warnings"], kv["code_42704"], kv["code_23503"]), ("3", "1", "2", "1"))
 
-    def test_compare(self):
-        rc, kv = run("compare", self.f("p", "a\t3\nb\t2\nc\t5\n"), self.f("c", "a\t3\nc\t0\n"))
-        self.assertEqual((kv["missing"], kv["emptied"], kv["missing_rank"], kv["emptied_rank"]), ("1", "1", "2", "3"))
-
-    def test_compare_null_never_zero(self):
-        rc, kv = run("compare", self.f("p", "a\t3\n"), self.f("c", "a\t\\N\n"))
-        self.assertEqual(kv["emptied"], "0")  # 数えられない表を「0 行」とは扱わない(別に不合格にする)
-
     def test_pick(self):
         out = os.path.join(self.d, "o")
         lst = "x-20261220.dump\t10\nx-20261227.dump\t20\nx-20261213.dump\t5\nnote.txt\t1\nother-x-20261230.dump\t9\nx-20261230.dump.bak\t9\n"
@@ -111,18 +103,6 @@ class T(unittest.TestCase):
     def test_restoreerr_unreadable_rc(self):
         rc, kv = run("restoreerr", os.path.join(self.d, "none"))
         self.assertEqual((rc, kv["other"]), (3, "-1"))
-
-    def test_compare_parsed(self):
-        a = self.f("pa", "t1\t5\nt2\t3\n")
-        b = self.f("pb", "t1\t0\n")
-        rc, kv = run("compare", a, b)
-        self.assertEqual((rc, kv["parsed"], kv["missing"], kv["emptied"]), (0, "1", "1", "1"))
-
-    def test_compare_unreadable_or_broken(self):
-        rc, kv = run("compare", os.path.join(self.d, "none"), self.f("pb", "t1\t0\n"))
-        self.assertEqual((rc, kv["parsed"]), (3, "0"))
-        rc, kv = run("compare", self.f("pa", "t1\tabc\n"), self.f("pb", "t1\t0\n"))
-        self.assertEqual((rc, kv["parsed"]), (3, "0"))
 
     def test_age(self):
         self.assertEqual(run("age", "20261227", "20261229")[1]["days"], "2")

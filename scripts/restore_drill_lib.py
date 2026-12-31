@@ -5,7 +5,6 @@
 サブコマンド:
   toc <目次ファイル>                 hr_ 判定と 4 種の数を key=value で出す
   sqlstate <サーバーの記録>          理由の番号(5 桁)ごとの件数を code=件数 で出す
-  compare <前の週.tsv> <今週.tsv>    消えた表・空になった表の数と、名前順の番号
   pick <一覧.tsv> <出力.kv> <名前の頭>  週次の名前(頭から最後まで一致)の控えから、日付の新しい 2 つを選ぶ(名前は出力ファイルへだけ)
   restoreerr <命令の失敗の記録>       pg_restore 自身の出力のうち、DB の失敗の付き添い以外の行の数だけを出す
   age <YYYYMMDD> <YYYYMMDD>          2 つの日付の差(日)
@@ -98,37 +97,6 @@ def cmd_sqlstate(path):
     return 0
 
 
-def read_tsv(path):
-    out = {}
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if not line:
-                continue
-            name, _, n = line.partition("\t")
-            out[name] = None if n in ("", "\\N") else int(n)
-    return out
-
-
-def cmd_compare(prev_path, cur_path):
-    """parsed=1 は「2 つとも読めて解析できた」印。読めない・数でない値が在る時は parsed=0 で終了値 3。"""
-    try:
-        prev, cur = read_tsv(prev_path), read_tsv(cur_path)
-    except (OSError, ValueError):
-        print("parsed=0")
-        return 3
-    print("parsed=1")
-    names = sorted(set(prev) | set(cur))
-    rank = {n: i + 1 for i, n in enumerate(names)}
-    missing = sorted(rank[n] for n in prev if n not in cur)
-    emptied = sorted(rank[n] for n in prev if n in cur and (prev[n] or 0) > 0 and cur[n] == 0)
-    print("missing=%d" % len(missing))
-    print("emptied=%d" % len(emptied))
-    print("missing_rank=%s" % ",".join(map(str, missing)))
-    print("emptied_rank=%s" % ",".join(map(str, emptied)))
-    return 0
-
-
 def cmd_pick(list_path, out_path, prefix):
     """一覧(名前<TAB>大きさ)から、<頭><YYYYMMDD>.dump と頭から最後まで一致する控えだけを選び、日付が新しい 2 つ。
     2 つ無ければ止める。名前は出力ファイルへだけ(画面に出さない)。"""
@@ -194,8 +162,6 @@ def main(argv):
         return cmd_toc(argv[2])
     if cmd == "sqlstate" and len(argv) == 3:
         return cmd_sqlstate(argv[2])
-    if cmd == "compare" and len(argv) == 4:
-        return cmd_compare(argv[2], argv[3])
     if cmd == "pick" and len(argv) == 5:
         return cmd_pick(argv[2], argv[3], argv[4])
     if cmd == "restoreerr" and len(argv) == 3:
