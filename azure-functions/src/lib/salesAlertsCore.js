@@ -1,10 +1,8 @@
 /**
  * 営業の朝の知らせ（段0・段5・30日無活動）の起動の中身（Azure Functions 非依存・試験用に分けた）。
- * 呼び先: https://portal.esco-duct.com/api/sales/cron/alerts?kind=stage0|stage5|inactivity30 （POST・CRON_SECRET の Bearer）。
- * 起動の登録は src/functions/salesAlerts.js。判定（会社の休み・対象・1日1回・クールダウン）はポータル側が持つ
- * （app/api/sales/cron/alerts/route.ts と modules/sales/server/alerts/run.ts）。ここは叩くだけで、判定を足さない。
- *
- * ログ・通知に出すのは HTTP の状態と件数・固定語だけ。応答の本文・人の名前・例外の本文は出さない。
+ * 呼び先: https://portal.esco-duct.com/api/sales/cron/alerts?kind=... （POST・CRON_SECRET の Bearer）。
+ * 起動の登録は src/functions/salesAlerts.js。判定はポータル側の受け口が持ち、ここは呼ぶだけ。
+ * ログ・知らせには、HTTP の状態と件数などの短い値だけを出し、応答の本文は出さない。
  */
 
 const ALERTS_BASE_URL = "https://portal.esco-duct.com/api/sales/cron/alerts";
@@ -12,18 +10,17 @@ const ALERTS_BASE_URL = "https://portal.esco-duct.com/api/sales/cron/alerts";
 // GitHub 版（.github/workflows/sales-alerts.yml）と同じ順。1 つが失敗しても次を呼ぶ（GitHub 版の `if: !cancelled()` と同じ）。
 const KINDS = ["stage0", "stage5", "inactivity30"];
 
-// 1 回の呼び出しの待ち時間の上限（ミリ秒）。受け口の最大実行時間は 60 秒（route.ts の maxDuration）。
-// Azure App Service の front-end は 230 秒で切るため、その前に自分側で諦める。
+// 1 回の呼び出しの待ち時間の上限（ミリ秒）。
 const REQUEST_TIMEOUT_MS = 90_000;
 
 const COUNT_KEYS = ["ok", "dryRun", "planned", "created", "failed", "approverCount", "recipients", "sent", "noChannel", "skippedDup"];
-// skipped・outcome は固定語（company-closure・all-already-sent など）だけ通す。それ以外の文字列は出さない。
+// skipped・outcome は、短い英数字の語（形を確かめたもの）だけ通す。それ以外の文字列は出さない。
 const WORD_KEYS = ["skipped", "outcome"];
 const SAFE_WORD = /^[A-Za-z][A-Za-z0-9_/-]{0,39}$/;
 
 /**
  * 応答本文から件数と状態だけを取り出す。JSON でなければ空。本文そのものは返さない。
- * planned・created は種類別の件数の入れ物なので、数の合計に直して出す（種類名も出さない）。
+ * planned・created は種類別の入れ物なので、数の合計に直す。
  * @param {string} bodyText
  * @returns {Record<string, number | boolean | string>}
  */
@@ -89,12 +86,8 @@ async function callKind({ kind, label, cronSecret, fetchImpl, log, timeoutMs, ba
 }
 
 /**
- * 1 回分の起動（平日 JST 8:00 の 1 本だけ。予備の起動は置かない）。
- * 失敗した時（受け口が 200 かつ ok:true を返さない・通信失敗・時間切れ・CRON_SECRET が無い）は、Teams へちょうど 1 回だけ知らせる。
- * 失敗した日の流し直しは、GitHub の手動起動（workflow_dispatch）で行う（README）。
- * 受け口の台帳（SalesAlertLog の一意制約）は、同じ日に再び流れても同じ物を作り直さず送り直さない。
- * ただし受け口の ToDo の上限（SALES_ALERT_TODO_MAX_PER_RUN）は「1 回の実行」ごとなので、
- * 流し直しではその日の ToDo が上限の分だけ追加で作られうる。
+ * 1 回分の起動。失敗（受け口が 200 かつ ok:true を返さない・通信失敗・時間切れ・CRON_SECRET が無い）の時は、Teams へ知らせる事を試みる。
+ * 失敗した日の流し直しは、GitHub の手動起動で行う（README）。
  * 依存（fetch・Teams 投稿・ログ）は引数で受け取り、試験で差し替える。
  * @returns {Promise<{ results: Array<{ kind: string, status: number, outcome: "ok" | "http_error" | "bad_body" | "timeout" | "network" }>, outcome: "ok" | "failed" | "no_secret" }>}
  */
@@ -150,9 +143,9 @@ async function runSalesAlerts({
   return { results, outcome: "failed" };
 }
 
-// 失敗しても Azure の実行の履歴で「成功」に見えないよう、3 種類を全部流し、通知を済ませた後で、
-// 結果が ok でなければ固定の文だけの例外で終わらせる（例外の文に受け口の返事・秘密の値・種類名を入れない）。
-// 例外にするのは通知を 1 回済ませた後（通知の前に例外にしない）。
+// 失敗しても Azure の実行の履歴で「成功」に見えないよう、3 種類を流し、知らせを試みた後で、
+// 結果が ok でなければ固定の文だけの例外で終わらせる（例外の文に受け口の返事・秘密の値を入れない）。
+// 例外にするのは知らせを試みた後（知らせの前に例外にしない）。
 const FAILURE_MESSAGE = "sales alerts run failed";
 async function runSalesAlertsOrThrow(args) {
   const result = await runSalesAlerts(args);

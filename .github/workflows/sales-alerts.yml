@@ -2,8 +2,8 @@
 name: sales-alerts
 
 on:
-  # 定期実行は Azure Functions（azure-functions/src/functions/salesAlerts.js・平日 JST 8:00 の 1 本だけ）へ移した。
-  # GitHub の schedule は数時間遅れるため。ここは手動の起動だけ残す（既定は dry_run=true の確認。失敗した日の流し直しは dry_run=false）。時刻の正典は salesAlerts.js。
+  # この PR の取り込みと配置の後は、定期の実行は Azure Functions の salesAlerts（azure-functions/src/functions/salesAlerts.js）で、ここは手動の起動だけ。
+  # 既定は dry_run=true の確認。流し直す時だけ dry_run=false（詳細は azure-functions/README.md）。
   workflow_dispatch:
     inputs:
       dry_run:

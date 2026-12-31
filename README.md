@@ -56,7 +56,7 @@ gh secret set CRON_SECRET --repo esco-duct/devlop-cron
 | worklist-generate | `17 20 * * *`（JST 05:17） | `/api/worklist/cron/generate`（今日やることの日次生成・冪等） |
 | dsc-tentative-hold-expire | `43 21 * * *`（JST 06:43） | `/api/dsc/tentative-holds/expire`（POST・期限切れ仮押さえの自動解除・冪等） |
 | feedback-digest | `37 20 * * 0-4`（JST 平日 05:37） | `/api/feedback/digest`（POST・未対応フィードバックのAI判断待ち一覧を社長のTeams個人チャットへ。土日祝はサーバ側でskip） |
-| sales-alerts | 手動のみ（dry_run の既定は true）。定期の実行は Azure の関数 `salesAlerts`（平日 8:00・1 日 1 回・`azure-functions/`）。GitHub は失敗した日の手動の流し直しだけで、schedule を足すと二重に動く | POST `/api/sales/cron/alerts?kind=stage0・stage5・inactivity30`（件数・状態のみ出力） |
+| sales-alerts | 手動のみ（dry_run の既定は true）。この PR の取り込みと配置の後は、定期の実行は Azure の関数 `salesAlerts`（平日 8:00・1 日 1 回・`azure-functions/`）で、GitHub は手動の流し直しだけ（schedule を足すと二重に動く） | POST `/api/sales/cron/alerts?kind=stage0・stage5・inactivity30`（件数・状態のみ出力） |
 | sales-mail-capture | `23 0-11 * * 1-5`（平日毎時 JST 09:23-20:23）＋手動 | GET `/api/sales/mail-capture`（営業担当者の Outlook の受信・送信済みから顧客に紐付くメールを /sales の活動に取込・件数のみ出力。資格情報が未設定の間は skipped の200） |
 | erp-order-intake | `4,19,34,49 23 * * 0-4`・`4,19,34,49 0-10 * * 1-5`・`4 11 * * 1-5`（平日 JST 08:04-20:04 の15分ごと）＋手動 | GET `/api/erp/cron/order-intake`（EEN内勤AI: 内勤の受信箱・fax@ の注文メール/FAX を仕分けて受注の下書き(AI提案)を作る。仕入先・客先へは送らない。会社設定 OFF の間は AI を呼ばず skipped の200。件数のみ出力） |
 | erp-spot-intake | `7,22,37,52 23 * * 0-4`・`7,22,37,52 0-10 * * 1-5`・`7 11 * * 1-5`（平日 JST 08:07-20:07 の15分ごと）＋手動 | GET `/api/erp/cron/spot-intake`（EEN内勤AI化 ①: 画面で登録した Teams のスポット・サンプル依頼チャネルの新しい投稿と返信を読んで数える。Teams・EEN伝票へは書かない。読み取り設定 OFF の間は Graph を呼ばず skipped の200。AI設定(既定 OFF)が ON なら月の上限の中で項目に分ける。件数のみ出力） |
