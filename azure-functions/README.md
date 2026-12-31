@@ -93,15 +93,39 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 
 ## 営業の朝の知らせ（salesAlerts・2027-01-01 追加）
 
-> 正典: 起動の中身は `src/lib/salesAlertsCore.js`、登録（時刻）は `src/functions/salesAlerts.js`、試験は `test/salesAlerts.test.js`。判定（会社の休み・祝日・対象・1 日 1 回・クールダウン）はポータル側 `app/api/sales/cron/alerts/route.ts` と `modules/sales/server/alerts/run.ts` が正典で、ここでは判定を足さない。時刻はここには写さない（`salesAlerts.js` が正典）。
+> 正典: 起動の中身は `src/lib/salesAlertsCore.js`、登録（時刻）は `src/functions/salesAlerts.js`、試験は `test/salesAlerts.test.js`。判定（会社の休み・対象・1 日 1 回・クールダウン・ToDo の上限）はポータル側 `app/api/sales/cron/alerts/route.ts` と `modules/sales/server/alerts/run.ts` が正典で、ここでは判定を足さない。時刻はここには写さない（`salesAlerts.js` が正典）。
 
+### 関数
 - 呼び先: `https://portal.esco-duct.com/api/sales/cron/alerts?kind=stage0|stage5|inactivity30` を `POST`・`Authorization: Bearer <CRON_SECRET>`。3 種類を順に 1 回ずつ。1 つが失敗しても残りを呼ぶ。
-- `salesAlerts`: 平日 1 回（1 本目）。失敗しても記録のみ。`salesAlertsBackup`: 平日 1 回（予備・30 分後）。**失敗した時だけ** Teams へ 1 回送る。
-- **同じ日に 2 回届かない事**: 受け口の台帳（`SalesAlertLog` の一意制約）が、ToDo は「作成と台帳を 1 トランザクション」、ダイジェストは「先に台帳へ枠取り」で止める（受け口の試験 `run.test.ts` に「同じ日に 2 回叩いても増えない」がある）。この関数は重複を防ぐ仕組みを持たない。
-- GitHub 版 `sales-alerts.yml` の schedule は外した（手動の確認用だけ残す）。
-- 切り替えの順番: ① 先に Azure へ配る（GitHub 版の schedule がある間は並走。2 回目は受け口が止める）→ ② 平日 1 回、Application Insights で 1 本目の 200 と件数を確かめる → ③ その後に GitHub 版の schedule を外す変更を取り込む。逆（GitHub を先に止める）は、配る前に朝が来ると 1 日抜けるので避ける。
-- 戻し方: Azure の関数 `salesAlerts` / `salesAlertsBackup` を「無効」にし、`sales-alerts.yml` に `schedule`（`cron: "0 23 * * 0-4"`）を戻す（この変更を revert）。
-- 確かめ方: Application Insights（`esco-devlop-cron-jw-ai`）で `[8:00] stage0: HTTP status: 200` と `counts:`、最後の `Sales alerts run completed` を見る。会社の休みの日は `skipped` が `company-closure` の件数行になる（受け口の今の動きのまま）。
+- `salesAlerts`: 平日（月〜金）に 1 日 1 回、1 本だけ。**予備の起動は置かない**。GitHub 版の定期実行も置かない（理由は下の「GitHub 版との関係」）。
+- 成功にするのは「HTTP 200 かつ本文の `ok` が true」だけ。HTML・空の `{}`・`ok:false` は失敗。
+- 失敗した時（受け口が成功を返さない・通信失敗・時間切れ・`CRON_SECRET` が無い）は、Teams（`MONITORING_TEAMS_WEBHOOK_URL`）へ 1 回だけ知らせ、その後に固定の文の例外で終わる（実行の履歴で「失敗」と見える）。例外の文に受け口の返事・秘密の値は入れない。Azure の自動のやり直し（retry）は付けていない。
+- 休みの扱いは受け口が持つ: 受け口が止まるのは**会社の休み**の日だけ（何も作らず何も送らず 200 を返す）。平日の祝日でも、会社の休みでなければ動く。この関数は判定しない。
+- 同じ日に再び流れても、受け口の台帳（`SalesAlertLog` の一意制約）が同じ ToDo・同じダイジェストを作り直さない。
+
+### GitHub 版との関係
+- `.github/workflows/sales-alerts.yml` は **schedule を外し、手動起動（`workflow_dispatch`・既定は `dry_run=true`）だけ**残した。定期実行は Azure の 1 本だけで、**並走の期間は作らない**。
+- 理由: 受け口の ToDo の上限（環境変数 `SALES_ALERT_TODO_MAX_PER_RUN`）は「1 日」ではなく**「1 回の実行」ごと**。複数の起動元（予備・GitHub 版）が同じ日に動くと、その日の ToDo が上限の分ずつ増える。
+
+### 止め方
+1. Azure Portal → Function App `esco-devlop-cron-jw` → 関数 `salesAlerts` を「無効」にする（コード変更・デプロイなし）。この間、定期実行は無くなる（GitHub 版も外してあるため）。
+
+### 戻し方
+- 「無効」を「有効」へ戻す。
+- GitHub 版へ戻す時は、`sales-alerts.yml` に `schedule`（`cron: "0 23 * * 0-4"`）を戻す（この PR の `sales-alerts.yml` の変更を revert）。**このとき Azure の `salesAlerts` は先に「無効」にする**（同時に動かさない）。
+
+### 失敗した日の流し直し
+- GitHub の Actions → `sales-alerts` → 「Run workflow」で、`dry_run` を **false** にして手動で流す（`true` は件数の確認だけで、書込み・送信はしない）。
+- **流し直しではその日の ToDo が、上限（`SALES_ALERT_TODO_MAX_PER_RUN`）の分だけ追加で作られうる**（上限は 1 回の実行ごとのため）。同じ物件の ToDo・同じダイジェストは台帳が止めるが、前回の実行で作りきれなかった分は今回作られる。
+- 流し直す前に、まず `dry_run=true` で件数を確かめる。
+
+### 確かめ方
+- Application Insights（`esco-devlop-cron-jw-ai`）で `[8:00] stage0: HTTP status: 200` と `counts:`、最後の `Sales alerts run completed` を見る。会社の休みの日は `skipped` が `company-closure` の件数行になる（受け口の今の動き）。
+- 失敗した日は、同じ実行の履歴が「失敗」で、Teams に 1 通出る。
+
+### 費用（概算・未計測）
+- 構成は他の関数と同じ（Flex Consumption・On Demand・インスタンスメモリ 2 GB）。足す量は 平日 約 22 回/月 × 3 呼び出し（1 回の上限は待ち 90 秒）= 最大 約 12,000 GB-s/月。通常は 1 呼び出し数秒で、その数十分の一。
+- 無料枠（月 100,000 GB-s・250,000 実行・サブスクリプション全体）の中に収まる見込みだが、既存の関数の使用量は**未計測**なので断定しない。使用量は上の「コーチ」の節の費用に書いた測り方（メトリクス `OnDemandFunctionExecutionUnits`）で確かめる。単価は料金計算ツールで要確認。
 
 ## App Settings（値はコードに書かない）
 

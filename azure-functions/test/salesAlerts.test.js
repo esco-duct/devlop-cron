@@ -25,7 +25,7 @@ function fakeRes(status, text) {
   return { status, text: async () => text };
 }
 
-function harness({ fetchImpl, env = ENV_OK, attempt = 1, timeoutMs, runner = runSalesAlerts } = {}) {
+function harness({ fetchImpl, env = ENV_OK, timeoutMs, runner = runSalesAlerts } = {}) {
   const logs = [];
   const errors = [];
   const cards = [];
@@ -36,7 +36,6 @@ function harness({ fetchImpl, env = ENV_OK, attempt = 1, timeoutMs, runner = run
   };
   const run = () =>
     runner({
-      attempt,
       env,
       fetchImpl: wrapped,
       postCard: async (url, card) => {
@@ -68,18 +67,18 @@ test("3 種類を GitHub 版と同じ順に 1 回ずつ POST で呼ぶ（Bearer�
   assert.deepEqual(blockedCalls, []);
 });
 
-test("1 つが 500 でも残りを呼ぶ。8:00 は記録のみ（Teams へ送らない）", async () => {
-  const h = harness({ fetchImpl: async (u, i, n) => fakeRes(n === 1 ? 500 : 200, okBody({ ok: n !== 1 })), attempt: 1 });
+test("1 つが 500 でも残りの 2 つも呼び、Teams へ 1 回だけ知らせる", async () => {
+  const h = harness({ fetchImpl: async (u, i, n) => fakeRes(n === 1 ? 500 : 200, okBody({ ok: n !== 1 })) });
   const r = await h.run();
   assert.equal(r.outcome, "failed");
   assert.equal(h.fetchCalls.length, 3);
-  assert.equal(h.cards.length, 0);
+  assert.equal(h.cards.length, 1);
   assert.equal(h.errors.length, 1);
-  assert.ok(h.logs.some((m) => m.includes("Record only")));
+  assert.ok(h.cards[0].card.body.includes("stage0: HTTP 500"));
 });
 
-test("8:30 の失敗は Teams へちょうど 1 回（失敗した種類だけを書く）", async () => {
-  const h = harness({ fetchImpl: async (u, i, n) => fakeRes(n === 3 ? 503 : 200, okBody()), attempt: 2 });
+test("失敗は Teams へちょうど 1 回（失敗した種類だけを書く）", async () => {
+  const h = harness({ fetchImpl: async (u, i, n) => fakeRes(n === 3 ? 503 : 200, okBody()) });
   const r = await h.run();
   assert.equal(r.outcome, "failed");
   assert.equal(h.cards.length, 1);
@@ -88,21 +87,21 @@ test("8:30 の失敗は Teams へちょうど 1 回（失敗した種類だけ�
   assert.ok(!h.cards[0].card.body.includes("stage0"));
 });
 
-test("8:30 でも全部 200 なら Teams へ送らない（8:00 が済んだ日の 2 回目は平常）", async () => {
-  const h = harness({ fetchImpl: async () => fakeRes(200, okBody({ outcome: "all-already-sent", skippedDup: 2, sent: 0 })), attempt: 2 });
+test("全部 200 で ok:true なら Teams へ送らない（受け口が「作成済み・送信済み」と返す日の流し直しも平常）", async () => {
+  const h = harness({ fetchImpl: async () => fakeRes(200, okBody({ outcome: "all-already-sent", skippedDup: 2, sent: 0 })) });
   const r = await h.run();
   assert.equal(r.outcome, "ok");
   assert.equal(h.cards.length, 0);
 });
 
 test("200 でも本文の ok が false なら失敗として扱う", async () => {
-  const h = harness({ fetchImpl: async () => fakeRes(200, okBody({ ok: false })), attempt: 2 });
+  const h = harness({ fetchImpl: async () => fakeRes(200, okBody({ ok: false })) });
   const r = await h.run();
   assert.equal(r.outcome, "failed");
   assert.equal(h.cards.length, 1);
 });
 
-test("時間切れは 8:30 だけ Teams へ 1 回、文言は時間切れ", async () => {
+test("時間切れは Teams へ 1 回、文言は時間切れ", async () => {
   const slow = (u, init) =>
     new Promise((_, reject) => {
       init.signal.addEventListener("abort", () => {
@@ -111,7 +110,7 @@ test("時間切れは 8:30 だけ Teams へ 1 回、文言は時間切れ", asyn
         reject(e);
       });
     });
-  const h = harness({ fetchImpl: slow, attempt: 2, timeoutMs: 20 });
+  const h = harness({ fetchImpl: slow, timeoutMs: 20 });
   const r = await h.run();
   assert.equal(r.outcome, "failed");
   assert.equal(h.fetchCalls.length, 3);
@@ -120,30 +119,32 @@ test("時間切れは 8:30 だけ Teams へ 1 回、文言は時間切れ", asyn
 });
 
 test("通信失敗（例外）は通信失敗と書く。例外の本文は出さない", async () => {
-  const h = harness({ fetchImpl: async () => { throw new Error(`boom ${MARK}`); }, attempt: 2 });
+  const h = harness({ fetchImpl: async () => { throw new Error(`boom ${MARK}`); } });
   const r = await h.run();
   assert.equal(r.outcome, "failed");
   assert.ok(h.cards[0].card.body.includes("通信失敗"));
   assert.ok(!everything(h).includes(MARK));
 });
 
-test("CRON_SECRET が無ければ何も呼ばず、通知もしない", async () => {
-  const h = harness({ fetchImpl: async () => fakeRes(200, okBody()), env: { MONITORING_TEAMS_WEBHOOK_URL: HOOK }, attempt: 2 });
+test("CRON_SECRET が無ければ何も呼ばず、Teams へ 1 回だけ知らせる", async () => {
+  const h = harness({ fetchImpl: async () => fakeRes(200, okBody()), env: { MONITORING_TEAMS_WEBHOOK_URL: HOOK } });
   const r = await h.run();
   assert.equal(r.outcome, "no_secret");
   assert.equal(h.fetchCalls.length, 0);
-  assert.equal(h.cards.length, 0);
+  assert.equal(h.cards.length, 1);
+  assert.ok(h.cards[0].card.body.includes("設定なし"));
+  assert.ok(!everything(h).includes(SECRET));
 });
 
-test("8:30 で Webhook 未設定なら通知を飛ばし、その旨を記録する", async () => {
-  const h = harness({ fetchImpl: async () => fakeRes(500, okBody({ ok: false })), env: { CRON_SECRET: SECRET }, attempt: 2 });
+test("Webhook 未設定なら通知を飛ばし、その旨を記録する", async () => {
+  const h = harness({ fetchImpl: async () => fakeRes(500, okBody({ ok: false })), env: { CRON_SECRET: SECRET } });
   await h.run();
   assert.equal(h.cards.length, 0);
   assert.ok(h.logs.some((m) => m.includes("WEBHOOK_URL is not set")));
 });
 
 test("ログ・通知に、秘密・本文・人の名前・種類名を出さない", async () => {
-  const h = harness({ fetchImpl: async () => fakeRes(500, okBody({ ok: false })), attempt: 2 });
+  const h = harness({ fetchImpl: async () => fakeRes(500, okBody({ ok: false })) });
   await h.run();
   const all = everything(h);
   for (const bad of [SECRET, MARK, "fake@example.invalid", "type-a-mark"]) assert.ok(!all.includes(bad), `漏れ: ${bad}`);
@@ -156,14 +157,14 @@ test("summarizeBody: 件数・真偽・固定語だけ。入れ物は合計に�
   assert.deepEqual(summarizeBody(JSON.stringify({ skipped: `漏れ ${MARK}`, outcome: "has space" })), {});
 });
 
-// 時刻: 平日 JST 8:00 = UTC 23:00（曜日 UTC 日〜木）。予備は 30 分後。
-test("schedule は平日 JST 8:00 と 8:30（UTC 23:00・23:30・日〜木）・起動時実行なし", () => {
+// 時刻: 平日 JST 8:00 = UTC 23:00（曜日 UTC 日〜木）。予備の起動は無い。
+test("schedule は平日 JST 8:00 の 1 本だけ（UTC 23:00・日〜木）・起動時実行なし・予備の関数が無い", () => {
   const js = fs.readFileSync(path.join(__dirname, "../src/functions/salesAlerts.js"), "utf8");
   const a = js.match(/app\.timer\("salesAlerts",\s*\{\s*schedule:\s*"0 (\d+) (\d+) \* \* ([0-9-]+)",\s*runOnStartup:\s*(\w+)/);
-  const b = js.match(/app\.timer\("salesAlertsBackup",\s*\{\s*schedule:\s*"0 (\d+) (\d+) \* \* ([0-9-]+)",\s*runOnStartup:\s*(\w+)/);
-  assert.ok(a && b, "schedule の行が読めない");
+  assert.ok(a, "schedule の行が読めない");
   assert.deepEqual(a.slice(1), ["0", "23", "0-4", "false"]);
-  assert.deepEqual(b.slice(1), ["30", "23", "0-4", "false"]);
+  assert.equal((js.match(/app\.timer\(/g) || []).length, 1, "app.timer は 1 つだけ");
+  assert.ok(!/Backup/.test(js));
 });
 
 // ---- 失敗が「成功」に見えない事（実行の履歴）・成功にする条件 ----
@@ -180,7 +181,7 @@ const SHAPES = [
 
 for (const shape of SHAPES) {
   test(`終わり方: ${shape.name} → ${shape.fails ? "固定の文の例外で終わる" : "例外なしで終わる"}`, async () => {
-    const h = harness({ fetchImpl: shape.fetchImpl, env: shape.env, attempt: 2, runner: runSalesAlertsOrThrow });
+    const h = harness({ fetchImpl: shape.fetchImpl, env: shape.env, runner: runSalesAlertsOrThrow });
     if (shape.fails) {
       await assert.rejects(h.run(), (e) => {
         assert.equal(e.message, FAILURE_MESSAGE); // 固定の文だけ
@@ -193,8 +194,8 @@ for (const shape of SHAPES) {
   });
 }
 
-test("例外で終わる前に、3 種類を全部流し、決めた通知（8:30 は Teams 1 回）を済ませている", async () => {
-  const h = harness({ fetchImpl: async () => fakeRes(200, HTML_BODY), attempt: 2, runner: runSalesAlertsOrThrow });
+test("例外で終わる前に、3 種類を全部流し、決めた通知（Teams 1 回）を済ませている", async () => {
+  const h = harness({ fetchImpl: async () => fakeRes(200, HTML_BODY), runner: runSalesAlertsOrThrow });
   await assert.rejects(h.run());
   assert.equal(h.fetchCalls.length, 3);
   assert.equal(h.cards.length, 1);
@@ -202,18 +203,24 @@ test("例外で終わる前に、3 種類を全部流し、決めた通知（8:3
   assert.ok(!everything(h).includes("Sign in"));
 });
 
-test("8:00 の回が例外で終わっても、8:30 の予備は別の起動として今までどおり動き、直っていれば成功で終わる", async () => {
-  const first = harness({ fetchImpl: async () => fakeRes(500, okBody({ ok: false })), attempt: 1, runner: runSalesAlertsOrThrow });
-  await assert.rejects(first.run());
-  assert.equal(first.cards.length, 0); // 8:00 は記録のみ
-  const backup = harness({ fetchImpl: async () => fakeRes(200, okBody()), attempt: 2, runner: runSalesAlertsOrThrow });
-  await assert.doesNotReject(backup.run());
-  assert.equal(backup.fetchCalls.length, 3);
+test("失敗の通知は 1 回だけ（失敗した種類が複数でも 1 枚）・成功は 0 回・設定なしも 1 回", async () => {
+  const bad = harness({ fetchImpl: async () => fakeRes(500, okBody({ ok: false })), runner: runSalesAlertsOrThrow });
+  await assert.rejects(bad.run());
+  assert.equal(bad.fetchCalls.length, 3);
+  assert.equal(bad.cards.length, 1);
+  const good = harness({ fetchImpl: async () => fakeRes(200, okBody()), runner: runSalesAlertsOrThrow });
+  await assert.doesNotReject(good.run());
+  assert.equal(good.fetchCalls.length, 3);
+  assert.equal(good.cards.length, 0);
+  const none = harness({ fetchImpl: async () => fakeRes(200, okBody()), env: { MONITORING_TEAMS_WEBHOOK_URL: HOOK }, runner: runSalesAlertsOrThrow });
+  await assert.rejects(none.run());
+  assert.equal(none.fetchCalls.length, 0);
+  assert.equal(none.cards.length, 1);
 });
 
 test("200 でも ok が true でない物（HTML・空の {}・ok:false・ok が文字列）は成功にしない", async () => {
   for (const body of [HTML_BODY, "{}", okBody({ ok: false }), JSON.stringify({ ok: "true" }), ""]) {
-    const h = harness({ fetchImpl: async () => fakeRes(200, body), attempt: 1 });
+    const h = harness({ fetchImpl: async () => fakeRes(200, body) });
     const r = await h.run();
     assert.equal(r.outcome, "failed", `成功扱いになった: ${body.slice(0, 20)}`);
   }
@@ -237,4 +244,12 @@ test("GitHub 版 sales-alerts.yml に schedule（cron）は無く、手動起動
   assert.ok(!/^\s*schedule:/m.test(yml), "schedule が残っている");
   assert.ok(!/^\s*-?\s*cron:/m.test(yml), "cron が残っている");
   assert.ok(/workflow_dispatch:/.test(yml));
+});
+
+test("予備の起動・GitHub の定期実行が残っていない（src に予備の起動の記述が無い）", () => {
+  const base = path.join(__dirname, "..");
+  const core = fs.readFileSync(path.join(base, "src/lib/salesAlertsCore.js"), "utf8");
+  const fn = fs.readFileSync(path.join(base, "src/functions/salesAlerts.js"), "utf8");
+  for (const t of [core, fn]) assert.ok(!/salesAlertsBackup|8:30 \(backup\)/.test(t));
+  assert.ok(!/attempt/.test(core), "attempt（1 本目・予備の区別）が残っている");
 });

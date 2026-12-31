@@ -87,13 +87,16 @@ async function callKind({ kind, label, cronSecret, fetchImpl, log, timeoutMs, ba
 }
 
 /**
- * 1 回分の起動。attempt は 1（8:00 JST・記録のみ）か 2（8:30 JST・失敗した時だけ Teams へ 1 回）。
- * 同じ日の 2 回目は、受け口の台帳（SalesAlertLog の一意制約）が何も作らず何も送らない（ここでは重複を防ぐ仕組みを持たない）。
+ * 1 回分の起動（平日 JST 8:00 の 1 本だけ。予備の起動は置かない）。
+ * 失敗した時（受け口が 200 かつ ok:true を返さない・通信失敗・時間切れ・CRON_SECRET が無い）は、Teams へちょうど 1 回だけ知らせる。
+ * 失敗した日の流し直しは、GitHub の手動起動（workflow_dispatch）で行う（README）。
+ * 受け口の台帳（SalesAlertLog の一意制約）は、同じ日に再び流れても同じ物を作り直さず送り直さない。
+ * ただし受け口の ToDo の上限（SALES_ALERT_TODO_MAX_PER_RUN）は「1 回の実行」ごとなので、
+ * 流し直しではその日の ToDo が上限の分だけ追加で作られうる。
  * 依存（fetch・Teams 投稿・ログ）は引数で受け取り、試験で差し替える。
  * @returns {Promise<{ results: Array<{ kind: string, status: number, outcome: string }>, outcome: "ok" | "failed" | "no_secret" }>}
  */
 async function runSalesAlerts({
-  attempt,
   env,
   fetchImpl,
   postCard,
@@ -102,12 +105,25 @@ async function runSalesAlerts({
   timeoutMs = REQUEST_TIMEOUT_MS,
   baseUrl = ALERTS_BASE_URL,
 }) {
-  const label = attempt === 2 ? "8:30 (backup)" : "8:00";
+  const label = "8:00";
   const cronSecret = env.CRON_SECRET;
   const webhookUrl = env.MONITORING_TEAMS_WEBHOOK_URL;
 
+  async function notifyOnce(body) {
+    if (!webhookUrl) {
+      log(`[${label}] MONITORING_TEAMS_WEBHOOK_URL is not set. Skipping notification.`);
+      return;
+    }
+    const teamsStatus = await postCard(webhookUrl, {
+      title: "🔴 devlop cron 失敗検知",
+      body: `ワークフロー: \`salesAlerts (Azure Functions・8:00)\`\n\n結論: failure (${body})`,
+    });
+    log(`[${label}] Teams webhook post: HTTP ${teamsStatus}`);
+  }
+
   if (!cronSecret) {
-    log(`[${label}] CRON_SECRET is not set. Skipping sales alerts call (no request sent, no notification).`);
+    error(`[${label}] CRON_SECRET is not set. No request was sent.`);
+    await notifyOnce("設定なし（CRON_SECRET）・呼び出しなし");
     return { results: [], outcome: "no_secret" };
   }
 
@@ -123,28 +139,18 @@ async function runSalesAlerts({
   }
 
   for (const f of failed) {
-    error(`[${label}] Sales alerts endpoint (${f.kind}) did not return 200: ${f.status || f.outcome}`);
+    error(`[${label}] Sales alerts endpoint (${f.kind}) did not return 200 with ok:true: ${f.status || f.outcome}`);
   }
-  if (attempt === 2 && webhookUrl) {
-    const shown = failed
-      .map((f) => `${f.kind}: ${f.outcome === "bad_body" ? "応答が想定外" : f.status ? `HTTP ${f.status}` : f.outcome === "timeout" ? "時間切れ" : "通信失敗"}`)
-      .join(" / ");
-    const teamsStatus = await postCard(webhookUrl, {
-      title: "🔴 devlop cron 失敗検知",
-      body: `ワークフロー: \`salesAlertsBackup (Azure Functions・8:30)\`\n\n結論: failure (${shown})`,
-    });
-    log(`[${label}] Teams webhook post: HTTP ${teamsStatus}`);
-  } else if (attempt === 2) {
-    log(`[${label}] MONITORING_TEAMS_WEBHOOK_URL is not set. Skipping notification.`);
-  } else {
-    log(`[${label}] Record only (no notification at 8:00; the 8:30 run is the notice point).`);
-  }
+  const shown = failed
+    .map((f) => `${f.kind}: ${f.outcome === "bad_body" ? "応答が想定外" : f.status ? `HTTP ${f.status}` : f.outcome === "timeout" ? "時間切れ" : "通信失敗"}`)
+    .join(" / ");
+  await notifyOnce(shown);
   return { results, outcome: "failed" };
 }
 
 // 失敗しても Azure の実行の履歴で「成功」に見えないよう、3 種類を全部流し、通知を済ませた後で、
 // 結果が ok でなければ固定の文だけの例外で終わらせる（例外の文に受け口の返事・秘密の値・種類名を入れない）。
-// 8:00 の回が例外で終わっても、8:30 の予備は別の起動なので今までどおり動く。
+// 例外にするのは通知を 1 回済ませた後（通知の前に例外にしない）。
 const FAILURE_MESSAGE = "sales alerts run failed";
 async function runSalesAlertsOrThrow(args) {
   const result = await runSalesAlerts(args);
