@@ -4,7 +4,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { runSalesAlerts, summarizeBody, ALERTS_BASE_URL, KINDS } = require("../src/lib/salesAlertsCore");
+const { runSalesAlerts, runSalesAlertsOrThrow, FAILURE_MESSAGE, summarizeBody, ALERTS_BASE_URL, KINDS } = require("../src/lib/salesAlertsCore");
 
 // 外への通信を塞ぐ: この試験の間、本物の fetch は呼ぶと必ず落ちる。口は偽物（引数）だけを使う。
 const blockedCalls = [];
@@ -25,7 +25,7 @@ function fakeRes(status, text) {
   return { status, text: async () => text };
 }
 
-function harness({ fetchImpl, env = ENV_OK, attempt = 1, timeoutMs } = {}) {
+function harness({ fetchImpl, env = ENV_OK, attempt = 1, timeoutMs, runner = runSalesAlerts } = {}) {
   const logs = [];
   const errors = [];
   const cards = [];
@@ -35,7 +35,7 @@ function harness({ fetchImpl, env = ENV_OK, attempt = 1, timeoutMs } = {}) {
     return fetchImpl(url, init, fetchCalls.length);
   };
   const run = () =>
-    runSalesAlerts({
+    runner({
       attempt,
       env,
       fetchImpl: wrapped,
@@ -164,4 +164,70 @@ test("schedule は平日 JST 8:00 と 8:30（UTC 23:00・23:30・日〜木）・
   assert.ok(a && b, "schedule の行が読めない");
   assert.deepEqual(a.slice(1), ["0", "23", "0-4", "false"]);
   assert.deepEqual(b.slice(1), ["30", "23", "0-4", "false"]);
+});
+
+// ---- 失敗が「成功」に見えない事（実行の履歴）・成功にする条件 ----
+// 6 つの形: 500・設定なし・HTML・空の {}・ok:false・正常。
+const HTML_BODY = "<html><body>Sign in</body></html>";
+const SHAPES = [
+  { name: "500", env: ENV_OK, fetchImpl: async () => fakeRes(500, okBody({ ok: false })), fails: true },
+  { name: "設定なし（CRON_SECRET 無し・1 件も流していない）", env: { MONITORING_TEAMS_WEBHOOK_URL: HOOK }, fetchImpl: async () => fakeRes(200, okBody()), fails: true },
+  { name: "200 で HTML", env: ENV_OK, fetchImpl: async () => fakeRes(200, HTML_BODY), fails: true },
+  { name: "200 で空の {}", env: ENV_OK, fetchImpl: async () => fakeRes(200, "{}"), fails: true },
+  { name: "200 で ok:false", env: ENV_OK, fetchImpl: async () => fakeRes(200, okBody({ ok: false })), fails: true },
+  { name: "正常（200 で ok:true）", env: ENV_OK, fetchImpl: async () => fakeRes(200, okBody()), fails: false },
+];
+
+for (const shape of SHAPES) {
+  test(`終わり方: ${shape.name} → ${shape.fails ? "固定の文の例外で終わる" : "例外なしで終わる"}`, async () => {
+    const h = harness({ fetchImpl: shape.fetchImpl, env: shape.env, attempt: 2, runner: runSalesAlertsOrThrow });
+    if (shape.fails) {
+      await assert.rejects(h.run(), (e) => {
+        assert.equal(e.message, FAILURE_MESSAGE); // 固定の文だけ
+        assert.ok(!e.message.includes(SECRET) && !e.message.includes(MARK));
+        return true;
+      });
+    } else {
+      await assert.doesNotReject(h.run());
+    }
+  });
+}
+
+test("例外で終わる前に、3 種類を全部流し、決めた通知（8:30 は Teams 1 回）を済ませている", async () => {
+  const h = harness({ fetchImpl: async () => fakeRes(200, HTML_BODY), attempt: 2, runner: runSalesAlertsOrThrow });
+  await assert.rejects(h.run());
+  assert.equal(h.fetchCalls.length, 3);
+  assert.equal(h.cards.length, 1);
+  assert.ok(h.cards[0].card.body.includes("応答が想定外"));
+  assert.ok(!everything(h).includes("Sign in"));
+});
+
+test("8:00 の回が例外で終わっても、8:30 の予備は別の起動として今までどおり動き、直っていれば成功で終わる", async () => {
+  const first = harness({ fetchImpl: async () => fakeRes(500, okBody({ ok: false })), attempt: 1, runner: runSalesAlertsOrThrow });
+  await assert.rejects(first.run());
+  assert.equal(first.cards.length, 0); // 8:00 は記録のみ
+  const backup = harness({ fetchImpl: async () => fakeRes(200, okBody()), attempt: 2, runner: runSalesAlertsOrThrow });
+  await assert.doesNotReject(backup.run());
+  assert.equal(backup.fetchCalls.length, 3);
+});
+
+test("200 でも ok が true でない物（HTML・空の {}・ok:false・ok が文字列）は成功にしない", async () => {
+  for (const body of [HTML_BODY, "{}", okBody({ ok: false }), JSON.stringify({ ok: "true" }), ""]) {
+    const h = harness({ fetchImpl: async () => fakeRes(200, body), attempt: 1 });
+    const r = await h.run();
+    assert.equal(r.outcome, "failed", `成功扱いになった: ${body.slice(0, 20)}`);
+  }
+});
+
+test("自動のやり直し（retry）を付けていない（host.json・関数の定義）", () => {
+  const host = fs.readFileSync(path.join(__dirname, "../host.json"), "utf8");
+  const js = fs.readFileSync(path.join(__dirname, "../src/functions/salesAlerts.js"), "utf8");
+  assert.ok(!/"retry"/.test(host));
+  assert.ok(!/retry\s*:/.test(js));
+});
+
+test("関数の登録は、失敗で例外に終わる版（runSalesAlertsOrThrow）を使っている", () => {
+  const js = fs.readFileSync(path.join(__dirname, "../src/functions/salesAlerts.js"), "utf8");
+  assert.ok(/return runSalesAlertsOrThrow\(\{/.test(js));
+  assert.ok(!/return runSalesAlerts\(\{/.test(js));
 });

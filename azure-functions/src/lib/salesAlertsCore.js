@@ -80,7 +80,9 @@ async function callKind({ kind, label, cronSecret, fetchImpl, log, timeoutMs, ba
   }
   log(`[${label}] ${kind}: HTTP status: ${status}`);
   log(`[${label}] ${kind}: counts: ${JSON.stringify(summary)}`);
-  if (outcome === "ok" && (status !== 200 || summary.ok === false)) outcome = "http_error";
+  // 成功にするのは「200 で、かつ本文の ok が true」の時だけ（HTML・空の {}・ok:false は成功にしない）。
+  if (outcome === "ok" && status !== 200) outcome = "http_error";
+  else if (outcome === "ok" && summary.ok !== true) outcome = "bad_body";
   return { kind, status, outcome };
 }
 
@@ -125,7 +127,7 @@ async function runSalesAlerts({
   }
   if (attempt === 2 && webhookUrl) {
     const shown = failed
-      .map((f) => `${f.kind}: ${f.status ? `HTTP ${f.status}` : f.outcome === "timeout" ? "時間切れ" : "通信失敗"}`)
+      .map((f) => `${f.kind}: ${f.outcome === "bad_body" ? "応答が想定外" : f.status ? `HTTP ${f.status}` : f.outcome === "timeout" ? "時間切れ" : "通信失敗"}`)
       .join(" / ");
     const teamsStatus = await postCard(webhookUrl, {
       title: "🔴 devlop cron 失敗検知",
@@ -140,4 +142,14 @@ async function runSalesAlerts({
   return { results, outcome: "failed" };
 }
 
-module.exports = { runSalesAlerts, summarizeBody, ALERTS_BASE_URL, KINDS, REQUEST_TIMEOUT_MS };
+// 失敗しても Azure の実行の履歴で「成功」に見えないよう、3 種類を全部流し、通知を済ませた後で、
+// 結果が ok でなければ固定の文だけの例外で終わらせる（例外の文に受け口の返事・秘密の値・種類名を入れない）。
+// 8:00 の回が例外で終わっても、8:30 の予備は別の起動なので今までどおり動く。
+const FAILURE_MESSAGE = "sales alerts run failed";
+async function runSalesAlertsOrThrow(args) {
+  const result = await runSalesAlerts(args);
+  if (result.outcome !== "ok") throw new Error(FAILURE_MESSAGE);
+  return result;
+}
+
+module.exports = { runSalesAlerts, runSalesAlertsOrThrow, FAILURE_MESSAGE, summarizeBody, ALERTS_BASE_URL, KINDS, REQUEST_TIMEOUT_MS };
