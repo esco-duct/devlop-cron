@@ -3,7 +3,7 @@ name: DB Restore Drill (manual)
 # 週次の控え(db-weekly-dump が置いた pg_dump のファイル)のうち、日付の新しい 2 つを、
 # 使い捨ての空の DB(ランナーの中だけ・外の口なし)へ 1 つずつ戻して数える「戻す訓練」。
 # 本番の DB へはつながない(本番の接続の値を一切持たない・つなぎ先は台本が作る機械の中の口だけ)。
-# 判定・数え方・結果の 3 つ(合格 / 不合格 / 確認できない)は scripts/restore-drill.sh が正典(ここに写さない)。
+# 判定・数え方・結果の 3 つ(合格 / 合格と言えない)は scripts/restore-drill.sh が正典(ここに写さない)。
 #
 # 公開リポの記録はだれでも読める。画面と要約に出すのは、段の名前・合う/合わない・数・理由の番号・日付・空きだけ。
 # 表の名前・行の中身・失敗の文は出さない(DB の記録と命令の失敗の文は、台本が作るファイルへだけ書く)。
@@ -93,7 +93,7 @@ jobs:
             --query "[].[name, properties.contentLength]" -o tsv > "$DRILL_ROOT/meta/list.tsv" 2> "$DRILL_ROOT/meta/list.err" || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "一覧の取得に失敗・終了値 ${rc}"
-            echo "結果: 確認できない(途中で止まった・測れない) / 次: やり直さない。担当へ回し、担当が確かめる。原因はここでは決めない"
+            echo "結果: 合格と言えない(途中で止まった・測れない) / 次: やり直さない。担当へ回し、担当が確かめる。原因はここでは決めない"
             exit 1
           fi
           rc=0
@@ -101,7 +101,7 @@ jobs:
           sed -e 's/^found=/見つけた控えの日付の数: /' -e 's/^cur_date=/最新: /' -e 's/^prev_date=/1 つ前: /' "$DRILL_ROOT/meta/pick.out" || true
           if [ "$rc" -ne 0 ]; then
             echo "控えが 2 つ見つからない・終了値 ${rc}"
-            echo "結果: 確認できない(途中で止まった・測れない) / 次: やり直さない。担当へ回し、担当が確かめる。原因はここでは決めない"
+            echo "結果: 合格と言えない(途中で止まった・測れない) / 次: やり直さない。担当へ回し、担当が確かめる。原因はここでは決めない"
             exit 1
           fi
 
@@ -118,7 +118,7 @@ jobs:
             fi
             if [ "$rc" -ne 0 ]; then
               echo "控えの取得に失敗(${tag})・終了値 ${rc}"
-              echo "結果: 確認できない(途中で止まった・測れない) / 次: やり直さない。担当へ回し、担当が確かめる。原因はここでは決めない"
+              echo "結果: 合格と言えない(途中で止まった・測れない) / 次: やり直さない。担当へ回し、担当が確かめる。原因はここでは決めない"
               exit 1
             fi
           done
@@ -129,7 +129,7 @@ jobs:
           set -uo pipefail
           kv() { grep "^$1=" "$DRILL_ROOT/meta/pick.kv" | cut -d= -f2- || true; }
           for key in cur_date cur_size prev_date prev_size; do
-            if [ -z "$(kv "$key")" ]; then echo "控えの情報が欠けている(${key})・確認できないので始めずに止まる"; exit 1; fi
+            if [ -z "$(kv "$key")" ]; then echo "控えの情報が欠けている(${key})・始めずに止まる"; exit 1; fi
           done
           bash scripts/restore-drill.sh run --pg-bin /usr/lib/postgresql/17/bin --work-base "$DRILL_ROOT/work" \
             --cur "$DRILL_ROOT/in/cur.dump" "$(kv cur_date)" "$(kv cur_size)" \
@@ -151,7 +151,7 @@ jobs:
           done
           if [ "$found" -eq 0 ]; then echo "DB の場所が見つからなかった(起動していなかったか、場所を確かめられなかった)。止まった事は確認していない"
           elif [ "$bad" -eq 0 ]; then echo "DB は止まっている(${found} 件・止まった事を確認)・ファイルは機械と一緒に捨てられる"
-          else echo "結果: 確認できない(途中で止まった・測れない): DB が止まった事を確かめられなかった"; fi
+          else echo "結果: 合格と言えない(途中で止まった・測れない): DB が止まった事を確かめられなかった"; fi
           test "$bad" -eq 0
 
       - name: Notify Teams on failure / timeout / cancel

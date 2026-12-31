@@ -132,7 +132,7 @@ def check_script(text_script, text_lib):
 
 
 def check_guards(text_script):
-    """「失敗・確認できない・空」が合格に化けないための確認が、台本に残っている事。"""
+    """「失敗・測れない・空」が合格に化けないための確認が、台本に残っている事。"""
     v = []
     for need, why in (
         ('[ "$ntab" != "$nuniq" ]', "行数ファイルの重複なし・目次との一致の確認"),

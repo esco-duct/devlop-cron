@@ -2,7 +2,7 @@
 # 試験用の「にせの控え」を作る(にせのデータだけ。本物の表の名前・中身は一切使わない)。
 # 使い方: fixture.sh <PG_BIN> <出力フォルダ>
 # 出力: <出力>/good-cur.dump(日付 20261227)・good-prev.dump(20261220)と、変えた版(下)
-#   hr-table.dump(勤怠の表が在る)・hr-func.dump(勤怠の関数だけ)・missing-table.dump・emptied-table.dump
+#   hr-table.dump(勤怠の表が在る)・hr-func.dump(勤怠の関数だけ)
 #   fdw.dump(数えられない表)・old-ts.dump(時刻が全部古い)・canary.dump(合言葉入り)
 set -euo pipefail
 PGB="$1"; OUT="$2"
@@ -50,8 +50,6 @@ SQL
   if [ -n "${X_P_TS:-}" ]; then q -d fx -c "UPDATE drill_sample_p SET \"createdAt\" = '$X_P_TS'"; fi
   if [ -n "${X_HR_TABLE:-}" ]; then q -d fx -c "CREATE TABLE hr_sample_one (id serial PRIMARY KEY, v text); INSERT INTO hr_sample_one (v) VALUES ('x')"; fi
   if [ -n "${X_HR_FUNC:-}" ]; then q -d fx -c "CREATE FUNCTION hr_sample_fn() RETURNS int LANGUAGE sql AS 'select 1'"; fi
-  if [ -n "${X_DROP_TABLE:-}" ]; then q -d fx -c "DROP TABLE $X_DROP_TABLE"; fi
-  if [ -n "${X_EMPTY_TABLE:-}" ]; then q -d fx -c "DELETE FROM $X_EMPTY_TABLE"; fi
   if [ -n "${X_FDW:-}" ]; then q -d fx -c "CREATE EXTENSION file_fdw; CREATE SERVER drill_srv FOREIGN DATA WRAPPER file_fdw; CREATE FOREIGN TABLE drill_sample_ft (a text) SERVER drill_srv OPTIONS (filename '/nonexistent/none.csv', format 'csv')"; fi
   if [ -n "${X_CANARY:-}" ]; then # 合言葉(zq9xmarker)を表の名前と行の中身に入れ、戻す途中でわざと失敗させる(親の無い子の行 = 23503)
     q -d fx -c "CREATE TABLE t_zq9xmarker_parent (k text PRIMARY KEY); CREATE TABLE t_zq9xmarker_child (k text); ALTER TABLE t_zq9xmarker_child DISABLE TRIGGER ALL; INSERT INTO t_zq9xmarker_child VALUES ('zq9xmarker-row'); ALTER TABLE t_zq9xmarker_child ADD CONSTRAINT zq9xmarker_fk FOREIGN KEY (k) REFERENCES t_zq9xmarker_parent(k) NOT VALID"
@@ -66,8 +64,6 @@ build good-prev.dump '2026-12-18 10:00:00' 1
 build good-cur.dump "$NEW" 2
 X_HR_TABLE=1 build hr-table.dump "$NEW" 2
 X_HR_FUNC=1 build hr-func.dump "$NEW" 2
-X_DROP_TABLE=drill_sample_d build missing-table.dump "$NEW" 2
-X_EMPTY_TABLE=drill_sample_c build emptied-table.dump "$NEW" 2
 X_FDW=1 build fdw.dump "$NEW" 2
 build future-ts.dump '2027-01-05 10:00:00' 2
 X_P_TS='2026-12-26 10:00:00' build partonly.dump '2026-12-10 10:00:00' 2

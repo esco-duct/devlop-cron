@@ -88,7 +88,7 @@ chk "a 合格" test "$(rc_of a)" = 0
 chk "a 結果の行" has a "結果: 合格"
 chk "a 外の口の設定が空(実測)" has a "外の口の設定(listen_addresses)=空(実測)"
 chk "a 言えない事に、行が半分に減っても合格になる事が入る" has a "行が半分に減っても"
-chk "a DB を止めた事を確かめてから合格を出す" order_ok a "片付け: DB を止めた" "結果: 合格"
+chk "a DB を止めた事を確かめてから合格を出す" order_ok a "片付け: DB を止めた" "結果: 合格$"
 chk "a 4 つの数が合う(2 つ分)" test "$(grep -c '目次 [0-9]* = 戻した DB' "$OUTD/a.txt")" = 8
 chk "a 2 つの日付を出す" has a "最新=20261227 / 1 つ前=20261220"
 chk "a 空きを始めと終わりに出す" has a "空き(始め)"
@@ -105,37 +105,37 @@ drill "$SCRIPT" c hr-func.dump good-prev.dump
 chk "c 関数だけなら止まらない(合格)" test "$(rc_of c)" = 0
 chk "c 件数だけ出す" has c "関数など: 1 件"
 drill "$SCRIPT" d truncated.dump good-prev.dump
-chk "d 不合格" test "$(rc_of d)" = 1
-chk "d 確認できない(目次が読めない)と出る" has d "結果: 確認できない(途中で止まった・測れない)"
+chk "d 終了値 1" test "$(rc_of d)" = 1
+chk "d 合格と言えないと出る(止まった段=目次)" has d "結果: 合格と言えない: 止まった段=目次"
 chk "d 原因は決めつけない" hasnt d "控えが原因"
 drill "$SCRIPT" f fdw.dump good-prev.dump
 chk "f 外へつながりうる物(外部表・接続先)で戻す前に止まる(終了値 5)" test "$(rc_of f)" = 5
 chk "f 戻す前に止まる" hasnt f "4 戻す"
 chk "f 件数だけ出す" has f "外へつながりうる物(接続先・接続の設定・外部表・購読)が 2 件在る"
-chk "f 合格とは言わない" hasnt f "結果: 合格"
+chk "f 合格とは言わない" hasnt f "結果: 合格$"
 chk "f DB を起動していない回は「DB は起動していない」と出る" has f "片付け: DB は起動していない"
 chk "f 起動していないのに「止めた」とは言わない" hasnt f "片付け: DB を止めた"
 chk "f 数えられない物は 0 と扱わない(外部表は読まず NULL にする作り)" grep -q "IF r.k = 'f' THEN" "$SCRIPT"
 TODAY=20270110 drill "$SCRIPT" st2 good-cur.dump good-prev.dump
-chk "新しさ: 14 日前の控えは戻さず不合格" test "$(rc_of st2)" = 1
+chk "新しさ: 14 日前の控えは戻さず合格と言えない" test "$(rc_of st2)" = 1
 chk "新しさ: 控えが新しくない" has st2 "止まった段=控えの新しさ"
 chk "新しさ: 戻す前に止まる" hasnt st2 "4 戻す"
 drill "$SCRIPT" fu future-ts.dump good-prev.dump
-chk "新しさ: 未来の値は新しいと数えない(不合格)" test "$(rc_of fu)" = 1
+chk "新しさ: 未来の値は新しいと数えない(合格と言えない)" test "$(rc_of fu)" = 1
 chk "新しさ: 未来の値で 0 件" has fu "7 日以内に動いた表 0 件"
 drill "$SCRIPT" po partonly.dump good-prev.dump
-chk "新しさ: 分けた表は親だけで数える(1 件・不合格)" test "$(rc_of po)" = 1
+chk "新しさ: 分けた表は親だけで数える(1 件・合格と言えない)" test "$(rc_of po)" = 1
 chk "新しさ: 親だけで 1 件" has po "7 日以内に動いた表 1 件"
 drill "$SCRIPT" g old-ts.dump good-prev.dump
-chk "g 古い時刻で不合格" test "$(rc_of g)" = 1
+chk "g 古い時刻で合格と言えない" test "$(rc_of g)" = 1
 chk "g 新しさ 0 件と出す" has g "7 日以内に動いた表 0 件"
-chk "g 不合格と出る" has g "結果: 不合格(戻せなかった・数が合わない)"
+chk "g 合格と言えないと出る" has g "結果: 合格と言えない"
 drill "$SCRIPT" h envonly.dump good-prev.dump
-chk "h 不合格と出る(原因は決めつけない)" has h "結果: 不合格(戻せなかった・数が合わない)"
+chk "h 合格と言えないと出る(原因は決めつけない)" has h "結果: 合格と言えない"
 chk "h 環境が原因とは言わない" hasnt h "環境が原因"
 chk "h 理由の番号 42704 の件数" has h "42704=1"
 drill "$SCRIPT" i mixed.dump good-prev.dump
-chk "i 不合格と出る(控えが原因とは言わない)" has i "結果: 不合格(戻せなかった・数が合わない)"
+chk "i 合格と言えないと出る(控えが原因とは言わない)" has i "結果: 合格と言えない"
 chk "i 控えが原因とは言わない" hasnt i "控えが原因"
 chk "i 2 つの番号が出る" bash -c "grep -q '42704=' '$OUTD/i.txt' && grep -q '23503=' '$OUTD/i.txt'"
 chk "i やり直さない" has i "やり直さない"
@@ -177,16 +177,16 @@ m="$(mutscript cnt "s#k.contype IN (.p.,.u.,.x.) AND c.relnamespace#k.contype IN
 drill "$m" mc good-cur.dump good-prev.dump
 mutchk "制約の数え方を変えると a が落ちる" test "$(rc_of mc)" != 0
 
-# --- 「失敗・確認できない・空」が合格に化けない事(作り物の故障を入れる。fault = 故障を入れた写し) ---
+# --- 「失敗・測れない・空」が合格に化けない事(作り物の故障を入れる。fault = 故障を入れた写し) ---
 # 行数の書き出しが途中で止まる(終了値は成功のまま・ファイルは途中まで)
 m="$(mutscript rp 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; head -n 1 "$out" > "$out.p"; cat "$out.p" > "$out"#')"
 drill "$m" rp good-cur.dump good-prev.dump
-chk "途中までの行数ファイルは使わず不合格" test "$(rc_of rp)" = 1
+chk "途中までの行数ファイルは使わず合格と言えない" test "$(rc_of rp)" = 1
 chk "途中までと出る" has rp "数えられなかった・途中まで"
-chk "途中までなら合格とは言わない" hasnt rp "結果: 合格"
+chk "途中までなら合格とは言わない" hasnt rp "結果: 合格$"
 m="$(mutscript rp2 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; return 1#')"
 drill "$m" rp2 good-cur.dump good-prev.dump
-chk "書き出しの終了値が失敗なら、中身が全部在っても不合格" test "$(rc_of rp2)" = 1
+chk "書き出しの終了値が失敗なら、中身が全部在っても合格と言えない" test "$(rc_of rp2)" = 1
 chk "終了値の失敗でも「数えられなかった」と出る" has rp2 "数えられなかった・途中まで"
 # 直す前の形(目次の表の数との照合を外す)だと、途中までのファイルが通ってしまう事
 m="$(mutscript rp3 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; head -n 1 "$out" > "$out.p"; cat "$out.p" > "$out"#;s# || \[ "$ntab" != "$(kv "$WORK/toc-$tag.kv" tables)" \]##')"
@@ -195,21 +195,21 @@ mutchk "表の数の照合を外すと、途中までの行数が合格してし
 # サーバーの記録の切り出しに失敗
 m="$(mutscript sx 's#tail -n +"$((before_lines + 1))" "$LOGD/server.log"#false#')"
 drill "$m" sx good-cur.dump good-prev.dump
-chk "記録の切り出しの失敗は不合格" test "$(rc_of sx)" = 1
+chk "記録の切り出しの失敗は合格と言えない" test "$(rc_of sx)" = 1
 chk "切り出しの失敗の文" has sx "失敗の記録を取れない・読めない"
-chk "切り出しの失敗なら合格とは言わない" hasnt sx "結果: 合格"
+chk "切り出しの失敗なら合格とは言わない" hasnt sx "結果: 合格$"
 m="$(mutscript sx2 's#tail -n +"$((before_lines + 1))" "$LOGD/server.log"#false#;s# \[ "$trc" -ne 0 \] ||# false ||#')"
 drill "$m" sx2 good-cur.dump good-prev.dump
-mutchk "切り出しの終了値を見ないと、確認できない物が合格してしまう(検出)" test "$(rc_of sx2)" = 0
+mutchk "切り出しの終了値を見ないと、測れない物が合格してしまう(検出)" test "$(rc_of sx2)" = 0
 # 記録が読めない(解析の失敗)
 m="$(mutscript sp 's#sqlstate "$LOGD/restore-$tag.srv"#sqlstate "$LOGD/none.srv"#')"
 drill "$m" sq good-cur.dump good-prev.dump
-chk "記録が読めない時は不合格" test "$(rc_of sq)" = 1
+chk "記録が読めない時は合格と言えない" test "$(rc_of sq)" = 1
 chk "読めない時の文" has sq "失敗の記録を取れない・読めない"
 # 命令自身の出力が読めない
 m="$(mutscript re 's#restoreerr "$LOGD/restore-$tag.err"#restoreerr "$LOGD/none.err"#')"
 drill "$m" re good-cur.dump good-prev.dump
-chk "命令自身の出力が読めない時は不合格" test "$(rc_of re)" = 1
+chk "命令自身の出力が読めない時は合格と言えない" test "$(rc_of re)" = 1
 # 自動の掃除が切れている(実測)。切る設定を外すと、始めずに止まる
 chk "自動の掃除=切 が実測で出る" has a "3 DB の起動: 自動の掃除=切(実測)"
 m="$(mutscript av 's#^autovacuum = off$#autovacuum = on#')"
@@ -224,37 +224,39 @@ chk "聞けなかった文" has sh "外の口の設定を聞けなかった"
 chk "聞けなくても後ろへ進まない" hasnt sh "4 戻す"
 
 # --- 台本の中の測り・数え・外の命令を 1 つずつ失敗させる/空にする(表は HANDOFF に在る)。どれも「合格」にならない事 ---
-faultchk() { # faultchk <英数字の名前> <sed の式> <期待する結果: 不合格 | 確認できない>(どちらか 1 つに決めて見る)
-  local nm="$1" ex="$2" want="${3:?期待する結果が要る}" m
+faultchk() { # faultchk <英数字の名前> <sed の式> <止まった段の名前>(「合格と言えない」と止まった段の 2 つを見る)
+  local nm="$1" ex="$2" stage="${3:?止まった段が要る}" m
   m="$(mutscript "f-$nm" "$ex")"
   drill "$m" "f-$nm" good-cur.dump good-prev.dump
-  chk "失敗を入れる(${nm}): 合格にならない" bash -c "test \"\$(cat '$OUTD/f-$nm.rc')\" != 0 && ! grep -q '結果: 合格' '$OUTD/f-$nm.txt'"
-  chk "失敗を入れる(${nm}): 「${want}」と出る(もう一方ではない)" grep -q "結果: ${want}" "$OUTD/f-$nm.txt"
+  chk "失敗を入れる(${nm}): 合格にならない" bash -c "test \"\$(cat '$OUTD/f-$nm.rc')\" != 0 && ! grep -q '結果: 合格$' '$OUTD/f-$nm.txt'"
+  chk "失敗を入れる(${nm}): 「合格と言えない」と止まった段=${stage} が出る" grep -qF "結果: 合格と言えない: 止まった段=${stage}" "$OUTD/f-$nm.txt"
 }
-faultchk age_fail 's#age "$cur_date" "$today"#nosuch "$cur_date" "$today"#' 確認できない
-faultchk size_empty 's#actual="$(wc -c < "$f" 2>/dev/null | tr -d . .)"#actual=""#' 確認できない
-faultchk free_empty "s#free_kb=\"\$(df -Pk \"\$WORK\" 2>/dev/null | awk 'NR==2{print \$4}')\"#free_kb=\"\"#" 確認できない
-faultchk toc_list_fail 's#"$PG_BIN/pg_restore" --list#false#' 確認できない
-faultchk toc_parse_fail 's#python3 -I "$LIB" toc#python3 -I "$LIB" nosuch#' 確認できない
-faultchk start_fail 's#"$PG_BIN/initdb"#false#' 確認できない
-faultchk newdb_fail 's#DROP DATABASE IF EXISTS drill WITH (FORCE)#SELEKT 1#' 確認できない
-faultchk logpos_empty 's#before_lines="$(wc -l < "$LOGD/server.log" 2>/dev/null | tr -d . .)"#before_lines=""#' 確認できない
-faultchk restore_fail 's#pgr --no-owner#false --no-owner#' 不合格
-faultchk dbcounts_fail 's#^db_counts() { #db_counts() { return 1; #' 確認できない
-faultchk dbcounts_empty 's#^db_counts() { #db_counts() { return 0; #' 確認できない
-faultchk rows_empty 's#^count_rows_to() { #count_rows_to() { : > "$1"; return 0; #' 確認できない
-faultchk awk_fail 's#nbad="$(awk -F#nbad="$(false -F#' 確認できない
-faultchk fresh_fail 's#fresh_counts "$refu"#false "$refu"#' 確認できない
-faultchk fresh_empty 's#^fresh_counts() { #fresh_counts() { return 0; #' 確認できない
-faultchk refutc_fail 's#^ref_utc() { #ref_utc() { return 1; #' 確認できない
-faultchk stop_status 's#"$PG_BIN/pg_ctl" -D "$WORK/pgdata" status#false#' 確認できない
-faultchk av_on 's#^autovacuum = off$#autovacuum = on#' 確認できない
-faultchk show_fail "s#current_setting('listen_addresses')#current_setting('no_such_setting_x')#" 確認できない
-faultchk tail_fail 's#tail -n +"$((before_lines + 1))" "$LOGD/server.log"#false#' 確認できない
-faultchk sqlstate_fail 's#sqlstate "$LOGD/restore-$tag.srv"#sqlstate "$LOGD/none.srv"#' 確認できない
-faultchk restoreerr_fail 's#restoreerr "$LOGD/restore-$tag.err"#restoreerr "$LOGD/none.err"#' 確認できない
-faultchk rows_partial 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; head -n 1 "$out" > "$out.p"; cat "$out.p" > "$out"#' 確認できない
-faultchk rows_exit_fail 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; return 1#' 確認できない
+faultchk age_fail 's#age "$cur_date" "$today"#nosuch "$cur_date" "$today"#' '控えの新しさ'
+faultchk size_empty 's#actual="$(wc -c < "$f" 2>/dev/null | tr -d . .)"#actual=""#' '大きさ'
+faultchk free_empty "s#free_kb=\"\$(df -Pk \"\$WORK\" 2>/dev/null | awk 'NR==2{print \$4}')\"#free_kb=\"\"#" '空き'
+faultchk toc_list_fail 's#"$PG_BIN/pg_restore" --list#false#' '目次'
+faultchk toc_parse_fail 's#python3 -I "$LIB" toc#python3 -I "$LIB" nosuch#' '目次'
+faultchk start_fail 's#"$PG_BIN/initdb"#false#' 'DB の起動'
+faultchk newdb_fail 's#DROP DATABASE IF EXISTS drill WITH (FORCE)#SELEKT 1#' 'DB の作り直し'
+faultchk logpos_empty 's#before_lines="$(wc -l < "$LOGD/server.log" 2>/dev/null | tr -d . .)"#before_lines=""#' '戻す(cur)'
+faultchk restore_fail 's#pgr --no-owner#false --no-owner#' '戻す(cur)'
+faultchk dbcounts_fail 's#^db_counts() { #db_counts() { return 1; #' '数える(cur)'
+faultchk dbcounts_empty 's#^db_counts() { #db_counts() { return 0; #' '数える(cur)'
+faultchk rows_empty 's#^count_rows_to() { #count_rows_to() { : > "$1"; return 0; #' '数える(cur)'
+faultchk awk_fail 's#nbad="$(awk -F#nbad="$(false -F#' '数える(cur)'
+faultchk fresh_fail 's#fresh_counts "$refu"#false "$refu"#' '数える(cur)'
+faultchk fresh_empty 's#^fresh_counts() { #fresh_counts() { return 0; #' '数える(cur)'
+faultchk refutc_fail 's#^ref_utc() { #ref_utc() { return 1; #' '数える(cur)'
+faultchk stop_status 's#"$PG_BIN/pg_ctl" -D "$WORK/pgdata" status#false#' '片付け'
+faultchk av_on 's#^autovacuum = off$#autovacuum = on#' 'DB の起動(自動の掃除)'
+faultchk show_fail "s#current_setting('listen_addresses')#current_setting('no_such_setting_x')#" 'DB の起動(外の口の確認)'
+faultchk tail_fail 's#tail -n +"$((before_lines + 1))" "$LOGD/server.log"#false#' '戻す(cur)'
+faultchk sqlstate_fail 's#sqlstate "$LOGD/restore-$tag.srv"#sqlstate "$LOGD/none.srv"#' '戻す(cur)'
+faultchk restoreerr_fail 's#restoreerr "$LOGD/restore-$tag.err"#restoreerr "$LOGD/none.err"#' '戻す(cur)'
+faultchk rows_partial 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; head -n 1 "$out" > "$out.p"; cat "$out.p" > "$out"#' '数える(cur)'
+faultchk rows_exit_fail 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; return 1#' '数える(cur)'
+faultchk toc_mismatch 's#\[ "\$tocv" != "\$dbv" \]#[ "$((tocv+1))" != "$dbv" ]#' '数える(cur)'
+chk "表の数が目次と合わない時は、何が合わないかが出る" grep -q "5 数(cur tables): 目次 .* → 合わない" "$OUTD/f-toc_mismatch.txt"
 gend drill
 
 # ===== target(つなぎ先が固定・外の口が無い) =====
