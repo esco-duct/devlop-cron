@@ -93,7 +93,7 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 
 ## 営業の朝の知らせ（salesAlerts・2027-01-01 追加）
 
-> 正典: 起動の中身は `src/lib/salesAlertsCore.js`、登録（時刻）は `src/functions/salesAlerts.js`、試験は `test/salesAlerts.test.js`。判定（会社の休み・対象・1 日 1 回・クールダウン・ToDo の上限）はポータル側 `app/api/sales/cron/alerts/route.ts` と `modules/sales/server/alerts/run.ts` が正典で、ここでは判定を足さない。時刻はここには写さない（`salesAlerts.js` が正典）。
+> 正典: 起動の中身は `src/lib/salesAlertsCore.js`、登録（時刻）は `src/functions/salesAlerts.js`、試験は `test/salesAlerts.test.js`。判定（会社の休み・対象・1 日 1 回・クールダウン・ToDo の上限）はポータル側 `app/api/sales/cron/alerts/route.ts` と `modules/sales/server/alerts/run.ts` が正典で、ここでは判定を足さない。時刻の正典は `salesAlerts.js`（手順の説明に書く時刻はその写しで、変えた時はこの節も直す。試験が `salesAlerts.js` の値を確かめる）。
 
 ### 関数
 - 呼び先: `https://portal.esco-duct.com/api/sales/cron/alerts?kind=stage0|stage5|inactivity30` を `POST`・`Authorization: Bearer <CRON_SECRET>`。3 種類を順に 1 回ずつ。1 つが失敗しても残りを呼ぶ。
@@ -102,26 +102,41 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 - 失敗した時（受け口が成功を返さない・通信失敗・時間切れ・`CRON_SECRET` が無い）は、Teams（`MONITORING_TEAMS_WEBHOOK_URL`）へ 1 回だけ知らせ、その後に固定の文の例外で終わる（実行の履歴で「失敗」と見える）。例外の文に受け口の返事・秘密の値は入れない。Azure の自動のやり直し（retry）は付けていない。
 - 休みの扱いは受け口が持つ: 受け口が止まるのは**会社の休み**の日だけ（何も作らず何も送らず 200 を返す）。平日の祝日でも、会社の休みでなければ動く。この関数は判定しない。
 - 同じ日に再び流れても、受け口の台帳（`SalesAlertLog` の一意制約）が同じ ToDo・同じダイジェストを作り直さない。
+- 時刻は UTC 基準で書いている（Linux の Functions）。JST→UTC は −9 時間で、平日（月〜金）の日本時間 8:00 は UTC の前日 23:00（曜日は UTC の日〜木）。時刻を変える時は UTC で書き直す。Flex Consumption では `WEBSITE_TIME_ZONE` と `TZ` は使えない（「コーチ」の節と同じ）。
+- 記録に出すのは HTTP の状態と件数・固定語（`skipped`・`outcome`）だけ。応答の本文・人の名前・例外の本文は出さない（試験で確かめている）。
+- **待ち時間の上限 90 秒**（1 回の呼び出しごと・`REQUEST_TIMEOUT_MS`）の根拠: 受け口の最大実行時間は 60 秒（`route.ts` の `maxDuration`）で、App Service の front-end は 230 秒で切る。その前に自分で諦め、切られた時と区別するため。
+- **Teams の知らせ**: この関数からは失敗の回に 1 回だけ。ただしポータル側の cron 監視も HTTP 400 以上の失敗ごとに監視チャネルへ投稿するため（`lib/monitoring/cron.ts` の `withCronMonitoring`→`alertFailure`）、同じ失敗で 2 つの通知が出ることがある（「コーチ」の節の「Teams の知らせ」と同じ）。
 
 ### GitHub 版との関係
 - `.github/workflows/sales-alerts.yml` は **schedule を外し、手動起動（`workflow_dispatch`・既定は `dry_run=true`）だけ**残した。定期実行は Azure の 1 本だけで、**並走の期間は作らない**。
-- 理由: 受け口の ToDo の上限（環境変数 `SALES_ALERT_TODO_MAX_PER_RUN`）は「1 日」ではなく**「1 回の実行」ごと**。複数の起動元（予備・GitHub 版）が同じ日に動くと、その日の ToDo が上限の分ずつ増える。
+- 理由: 受け口の ToDo の上限（環境変数 `SALES_ALERT_TODO_MAX_PER_RUN`・入れた時だけ効き、未設定は上限なし＝見送り候補の種類だけ従来の 50 件）は「1 日」ではなく**「1 回の実行」ごと**。複数の起動元（予備・GitHub 版）が同じ日に動くと、その日の ToDo が上限の分ずつ増える。
+- 重複を防ぐ仕組みはこの関数側に足していない（受け口の台帳に任せる）。
+
+### 切り替えの手順（GitHub の定期実行 → Azure）
+順番を守る。②〜④は**次の平日 8:00（日本時間）までに**終える（②で GitHub の予定が止まるため、④までに間に合わないとその日の朝の知らせが出ない）。
+1. App Settings に要る名前がそろっているかを見る（`CRON_SECRET`・`MONITORING_TEAMS_WEBHOOK_URL`。**名前だけ見て、値は出さない**）。
+2. 平日の 8:00 をまたがない時間に、この PR を取り込む（GitHub の予定が止まる）。
+3. 続けて、本流の先頭から zip で配置する（下の「デプロイ」の手順）。
+4. 関数 `salesAlerts` が登録され、定義の schedule（`0 0 23 * * 0-4`・UTC＝次の実行が平日 8:00 日本時間）になっている事を見る。
+5. 最初の回の結果を、Application Insights の記録で見る（下の「確かめ方」）。
+- 間に合わない時の戻し方（1 行）: `sales-alerts.yml` に `schedule`（`cron: "0 23 * * 0-4"`）を戻す（この PR の `sales-alerts.yml` の変更を revert）か、その日だけ GitHub の手動起動（`dry_run=false`）で流す。
 
 ### 止め方
-1. Azure Portal → Function App `esco-devlop-cron-jw` → 関数 `salesAlerts` を「無効」にする（コード変更・デプロイなし）。この間、定期実行は無くなる（GitHub 版も外してあるため）。
+1. Azure Portal → Function App `esco-devlop-cron-jw` → 関数 `salesAlerts` を「無効」にする（コード変更・デプロイなし）。この間、定期実行は無くなる（GitHub 版も外してあるため）。ポータル側の cron 監視は、3 日（`expectedMinutes`）実行が無いと未実行として知らせる（`lib/monitoring/cron.ts` の `sales/alerts-*`）。
 
 ### 戻し方
 - 「無効」を「有効」へ戻す。
+- コードを戻す: この PR のマージ前の版を zip して再デプロイ（`salesAlerts` の関数が消える。デプロイは社長確認後）。
 - GitHub 版へ戻す時は、`sales-alerts.yml` に `schedule`（`cron: "0 23 * * 0-4"`）を戻す（この PR の `sales-alerts.yml` の変更を revert）。**このとき Azure の `salesAlerts` は先に「無効」にする**（同時に動かさない）。
 
 ### 失敗した日の流し直し
 - GitHub の Actions → `sales-alerts` → 「Run workflow」で、`dry_run` を **false** にして手動で流す（`true` は件数の確認だけで、書込み・送信はしない）。
-- **流し直しではその日の ToDo が、上限（`SALES_ALERT_TODO_MAX_PER_RUN`）の分だけ追加で作られうる**（上限は 1 回の実行ごとのため）。同じ物件の ToDo・同じダイジェストは台帳が止めるが、前回の実行で作りきれなかった分は今回作られる。
+- **流し直しではその日の ToDo が、1 回の実行の上限（`SALES_ALERT_TODO_MAX_PER_RUN`・入れてある時。未設定なら種類ごとの従来の件数）の分だけ追加で作られうる**（上限は 1 回の実行ごとのため）。同じ物件の ToDo・同じダイジェストは台帳が止めるが、前回の実行で上限のために見送った分（`heldBack`）は今回作られる。
 - 流し直す前に、まず `dry_run=true` で件数を確かめる。
 
 ### 確かめ方
 - Application Insights（`esco-devlop-cron-jw-ai`）で `[8:00] stage0: HTTP status: 200` と `counts:`、最後の `Sales alerts run completed` を見る。会社の休みの日は `skipped` が `company-closure` の件数行になる（受け口の今の動き）。
-- 失敗した日は、同じ実行の履歴が「失敗」で、Teams に 1 通出る。
+- 失敗した日は、同じ実行の履歴が「失敗」で、この関数からは Teams へ 1 回出る（ポータル側の監視の知らせと重なることがある・上の「Teams の知らせ」）。
 
 ### 費用（概算・未計測）
 - 構成は他の関数と同じ（Flex Consumption・On Demand・インスタンスメモリ 2 GB）。足す量は 平日 約 22 回/月 × 3 呼び出し（1 回の上限は待ち 90 秒）= 最大 約 12,000 GB-s/月。通常は 1 呼び出し数秒で、その数十分の一。
@@ -132,7 +147,7 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 | 名前 | 用途 | 未設定時の挙動 |
 |---|---|---|
 | `MONITORING_TEAMS_WEBHOOK_URL` | Teams「⚙インフラ運用」ch への失敗通知 | 通知をスキップしログのみ（Teamsを汚染しない） |
-| `CRON_SECRET` | `esco-devlop-portal-east` の同名 App Setting と同じ値 | `renewSubscriptions` はリクエスト自体をスキップ |
+| `CRON_SECRET` | `esco-devlop-portal-east` の同名 App Setting と同じ値 | `renewSubscriptions` はリクエスト自体をスキップ。`salesAlerts` は呼び出しをせず、Teams へ 1 回知らせて失敗で終わる |
 
 ## デプロイ
 
