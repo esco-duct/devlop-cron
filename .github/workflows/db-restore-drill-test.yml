@@ -55,14 +55,18 @@ jobs:
         run: |
           set -uo pipefail
           bad=0
+          found=0
           for d in "${RUNNER_TEMP}"/leak-direct/w/restore-drill.*/pgdata; do
             [ -d "$d" ] || continue
+            found=$((found + 1))
             /usr/lib/postgresql/17/bin/pg_ctl -D "$d" -m immediate stop > /dev/null 2>&1 || true
             st=0
             /usr/lib/postgresql/17/bin/pg_ctl -D "$d" status > /dev/null 2>&1 || st=$?
             [ "$st" -eq 3 ] || bad=1
           done
-          if [ "$bad" -eq 0 ]; then echo "DB は止まっている(止まった事を確認)"; else echo "DB が止まった事を確かめられなかった"; fi
+          if [ "$found" -eq 0 ]; then echo "DB の場所が見つからなかった(起動していなかったか、場所を確かめられなかった)。止まった事は確認していない"
+          elif [ "$bad" -eq 0 ]; then echo "DB は止まっている(${found} 件・止まった事を確認)"
+          else echo "結果: 確認できない(途中で止まった・測れない): DB が止まった事を確かめられなかった"; fi
           test "$bad" -eq 0
       - name: Leak control (this step prints the marker on purpose)
         # 検出器が合言葉を見つけられる事を、この段の記録で示す(検収はこの段の記録を grep して 1 件以上を確かめる)。

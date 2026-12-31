@@ -147,6 +147,10 @@ def check_guards(text_script):
     ):
         if need not in text_script:
             v.append("確認が無い: %s" % why)
+    c = "\n".join(code_lines(text_script))
+    for bad, why in ((r"\blsof\b|\bss -", "待ち受けの測り(lsof・ss)は使わない"), (r"環境が原因|控えが原因", "原因の言い切りは出さない"), (r"classify", "分け方の仕組みは持たない")):
+        if re.search(bad, c):
+            v.append("在ってはいけない: %s" % why)
     return v
 
 
@@ -225,6 +229,8 @@ def main():
     mut("行数の照合を外す", check_guards, script, R('[ "$ntab" != "$nuniq" ]', 'false'))
     mut("切り出しの終了値を見ない", check_guards, script, R('[ "$trc" -ne 0 ]', 'false'))
     mut("自動の掃除を切る設定を外す", check_guards, script, R("autovacuum = off", "autovacuum = on"))
+    mut("待ち受けの測りを足す", check_guards, script, R("set -uo pipefail", "set -uo pipefail\nlsof -i"))
+    mut("原因の言い切りを足す", check_guards, script, R("set -uo pipefail", "set -uo pipefail\nsay '控えが原因'"))
     mut("外の口の設定の印を見ない", check_guards, script, R("'la=' ||", "'' ||"))
     mut("台本に表の名前の直書き", lambda t: check_script(t, lib), script, R("FROM pg_class c JOIN", "FROM public.sample_tbl, pg_class c JOIN"))
 
@@ -235,7 +241,7 @@ def main():
     mut("実ワークフローに命令の次の行の rc=$?", check_real, real, R("|| rc=$?\n          if [ \"$rc\" -ne 0 ]; then\n            echo \"一覧", "\n          rc=$?\n          if [ \"$rc\" -ne 0 ]; then\n            echo \"一覧"))
     mut("試験ワークフローに命令の次の行の st=$?", check_test, test, R("|| st=$?", "\n            st=$?"))
     mut("試験ワークフローから直接流す段を外す", check_test, test, R("leak-direct.sh", "run-all.sh"))
-    mut("台本の公開の文に役の名前", lambda t: check_script(t, lib), script, R("担当へ回し、社長へ報告する", "Leo が Dex へ回し、社長へ報告する"))
+    mut("台本の公開の文に役の名前", lambda t: check_script(t, lib), script, R("担当が同じ控えを手元で戻して確かめる", "Leo が Dex へ回す"))
 
     print("\n".join(out))
     print("RESULT ok=%d NG=%d mut_caught=%d mut_missed=%d" % (ok, ng, caught, missed))

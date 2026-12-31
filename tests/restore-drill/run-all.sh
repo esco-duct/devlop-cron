@@ -105,14 +105,15 @@ chk "c 関数だけなら止まらない(合格)" test "$(rc_of c)" = 0
 chk "c 件数だけ出す" has c "関数など: 1 件"
 drill "$SCRIPT" d truncated.dump good-prev.dump
 chk "d 不合格" test "$(rc_of d)" = 1
-chk "d 控えが原因の疑い" has d "分け方: 控えが原因の疑い"
+chk "d 確認できない(目次が読めない)と出る" has d "結果: 確認できない(途中で止まった・測れない)"
+chk "d 原因は決めつけない" hasnt d "控えが原因"
 drill "$SCRIPT" e1 missing-table.dump good-prev.dump
 chk "e1 消えた表で不合格" test "$(rc_of e1)" = 1
-chk "e1 原因は未確認" has e1 "分け方: 原因は未確認"
+chk "e1 不合格と出る" has e1 "結果: 不合格(戻せなかった・数が合わない)"
 chk "e1 名前順の番号だけ" has e1 "名前順の番号: 消えた="
 drill "$SCRIPT" e2 emptied-table.dump good-prev.dump
 chk "e2 0 行になった表で不合格" test "$(rc_of e2)" = 1
-chk "e2 原因は未確認" has e2 "分け方: 原因は未確認"
+chk "e2 不合格と出る" has e2 "結果: 不合格(戻せなかった・数が合わない)"
 drill "$SCRIPT" f fdw.dump good-prev.dump
 chk "f 外へつながりうる物(外部表・接続先)で戻す前に止まる(終了値 5)" test "$(rc_of f)" = 5
 chk "f 戻す前に止まる" hasnt f "4 戻す"
@@ -123,7 +124,7 @@ chk "f 起動していないのに「止めた」とは言わない" hasnt f "�
 chk "f 数えられない物は 0 と扱わない(外部表は読まず NULL にする作り)" grep -q "IF r.k = 'f' THEN" "$SCRIPT"
 TODAY=20270110 drill "$SCRIPT" st2 good-cur.dump good-prev.dump
 chk "新しさ: 14 日前の控えは戻さず不合格" test "$(rc_of st2)" = 1
-chk "新しさ: 控えが新しくない" has st2 "分け方: 控えが新しくない"
+chk "新しさ: 控えが新しくない" has st2 "止まった段=控えの新しさ"
 chk "新しさ: 戻す前に止まる" hasnt st2 "4 戻す"
 drill "$SCRIPT" fu future-ts.dump good-prev.dump
 chk "新しさ: 未来の値は新しいと数えない(不合格)" test "$(rc_of fu)" = 1
@@ -134,12 +135,14 @@ chk "新しさ: 親だけで 1 件" has po "7 日以内に動いた表 1 件"
 drill "$SCRIPT" g old-ts.dump good-prev.dump
 chk "g 古い時刻で不合格" test "$(rc_of g)" = 1
 chk "g 新しさ 0 件と出す" has g "7 日以内に動いた表 0 件"
-chk "g 原因は未確認" has g "分け方: 原因は未確認"
+chk "g 不合格と出る" has g "結果: 不合格(戻せなかった・数が合わない)"
 drill "$SCRIPT" h envonly.dump good-prev.dump
-chk "h 環境が原因" has h "分け方: 環境が原因"
+chk "h 不合格と出る(原因は決めつけない)" has h "結果: 不合格(戻せなかった・数が合わない)"
+chk "h 環境が原因とは言わない" hasnt h "環境が原因"
 chk "h 理由の番号 42704 の件数" has h "42704=1"
 drill "$SCRIPT" i mixed.dump good-prev.dump
-chk "i 控えが原因の疑い" has i "分け方: 控えが原因の疑い"
+chk "i 不合格と出る(控えが原因とは言わない)" has i "結果: 不合格(戻せなかった・数が合わない)"
+chk "i 控えが原因とは言わない" hasnt i "控えが原因"
 chk "i 2 つの番号が出る" bash -c "grep -q '42704=' '$OUTD/i.txt' && grep -q '23503=' '$OUTD/i.txt'"
 chk "i やり直さない" has i "やり直さない"
 chk "全ケース: 表の名前・行の中身・失敗の文が出ない" bash -c "! grep -l -E 'drill_sample|hr_sample|t_zq9x|violates|duplicate key|DETAIL|ERROR:' '$OUTD'/*.txt '$OUTD'/*.summary 2>/dev/null"
@@ -176,9 +179,6 @@ mutchk "勤怠の判定を外すと b が落ちる" test "$(rc_of mb)" != 3
 m="$(mutscript fresh 's#^FRESH_MIN=3#FRESH_MIN=0#')"
 drill "$m" mg old-ts.dump good-prev.dump
 mutchk "新しさの基準を 0 にすると g が落ちる" test "$(rc_of mg)" = 0
-m="$(mutscript cls '' 's#elif all(c in ENV_CODES for c in codes):#elif True:#')"
-drill "$m" mi mixed.dump good-prev.dump
-mutchk "分け方を全部環境にすると i が落ちる" has mi "分け方: 環境が原因"
 m="$(mutscript cnt "s#k.contype IN (.p.,.u.,.x.) AND c.relnamespace#k.contype IN ('p') AND c.relnamespace#")"
 drill "$m" mc good-cur.dump good-prev.dump
 mutchk "制約の数え方を変えると a が落ちる" test "$(rc_of mc)" != 0
@@ -232,6 +232,7 @@ chk "聞けなくても後ろへ進まない" hasnt sh "4 戻す"
 PREV_DATE=20261201 drill "$SCRIPT" gp good-cur.dump good-prev.dump
 chk "間隔が長いと、戻し・数えの後で不合格(終了値 1)" test "$(rc_of gp)" = 1
 chk "実際に比べた日付と間隔が出る" has gp "8 比べた日付: 20261201 と 20261227(間隔 26 日"
+chk "確認できないと出る(間隔)" has gp "結果: 確認できない"
 chk "前の週と比べられないと出る" has gp "8 前の週と比べられない"
 chk "合格とは言わない" hasnt gp "結果: 合格"
 chk "戻しと数えは最後までできている" has gp "4 戻す(prev): 最後まで"
@@ -239,6 +240,41 @@ chk "通常の週(間隔 7 日)は比べた日付と間隔が出て合格する"
 m="$(mutscript gm 's#^MAX_GAP_DAYS=10#MAX_GAP_DAYS=999#')"
 PREV_DATE=20261201 drill "$m" gm good-cur.dump good-prev.dump
 mutchk "間隔の決まりを外すと、抜けた週が「前の週」として合格してしまう(検出)" test "$(rc_of gm)" = 0
+
+# --- 台本の中の測り・数え・外の命令を 1 つずつ失敗させる/空にする(表は HANDOFF に在る)。どれも「合格」にならない事 ---
+faultchk() { # faultchk <英数字の名前> <sed の式>
+  local nm="$1" ex="$2" m
+  m="$(mutscript "f-$nm" "$ex")"
+  drill "$m" "f-$nm" good-cur.dump good-prev.dump
+  chk "失敗を入れる(${nm}): 合格にならない" bash -c "test \"\$(cat '$OUTD/f-$nm.rc')\" != 0 && ! grep -q '結果: 合格' '$OUTD/f-$nm.txt'"
+  chk "失敗を入れる(${nm}): 不合格か確認できないと出る" grep -qE '結果: (不合格|確認できない)' "$OUTD/f-$nm.txt"
+}
+faultchk age_fail 's#age "$cur_date" "$today"#nosuch "$cur_date" "$today"#'
+faultchk size_empty 's#actual="$(wc -c < "$f" 2>/dev/null | tr -d . .)"#actual=""#'
+faultchk free_empty "s#free_kb=\"\$(df -Pk \"\$WORK\" 2>/dev/null | awk 'NR==2{print \$4}')\"#free_kb=\"\"#"
+faultchk toc_list_fail 's#"$PG_BIN/pg_restore" --list#false#'
+faultchk toc_parse_fail 's#python3 -I "$LIB" toc#python3 -I "$LIB" nosuch#'
+faultchk start_fail 's#"$PG_BIN/initdb"#false#'
+faultchk newdb_fail 's#DROP DATABASE IF EXISTS drill WITH (FORCE)#SELEKT 1#'
+faultchk logpos_empty 's#before_lines="$(wc -l < "$LOGD/server.log" 2>/dev/null | tr -d . .)"#before_lines=""#'
+faultchk restore_fail 's#pgr --no-owner#false --no-owner#'
+faultchk dbcounts_fail 's#^db_counts() { #db_counts() { return 1; #'
+faultchk dbcounts_empty 's#^db_counts() { #db_counts() { return 0; #'
+faultchk rows_empty 's#^count_rows_to() { #count_rows_to() { : > "$1"; return 0; #'
+faultchk awk_fail 's#nbad="$(awk -F#nbad="$(false -F#'
+faultchk fresh_fail 's#fresh_counts "$refu"#false "$refu"#'
+faultchk fresh_empty 's#^fresh_counts() { #fresh_counts() { return 0; #'
+faultchk refutc_fail 's#^ref_utc() { #ref_utc() { return 1; #'
+faultchk compare_fail 's#compare "$WORK/rows-prev.tsv"#nosuch "$WORK/rows-prev.tsv"#'
+faultchk gap_fail 's#age "$prev_date" "$cur_date"#nosuch "$prev_date" "$cur_date"#'
+faultchk stop_status 's#"$PG_BIN/pg_ctl" -D "$WORK/pgdata" status#false#'
+faultchk av_on 's#^autovacuum = off$#autovacuum = on#'
+faultchk show_fail "s#current_setting('listen_addresses')#current_setting('no_such_setting_x')#"
+faultchk tail_fail 's#tail -n +"$((before_lines + 1))" "$LOGD/server.log"#false#'
+faultchk sqlstate_fail 's#sqlstate "$LOGD/restore-$tag.srv"#sqlstate "$LOGD/none.srv"#'
+faultchk restoreerr_fail 's#restoreerr "$LOGD/restore-$tag.err"#restoreerr "$LOGD/none.err"#'
+faultchk rows_partial 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; head -n 1 "$out" > "$out.p"; cat "$out.p" > "$out"#'
+faultchk rows_exit_fail 's#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"#pgq -d drill -f "$tmp" >/dev/null 2>>"$LOGD/db.log"; return 1#'
 gend drill
 
 # ===== target(つなぎ先が固定・外の口が無い) =====

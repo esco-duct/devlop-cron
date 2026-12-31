@@ -6,7 +6,6 @@
   toc <目次ファイル>                 hr_ 判定と 4 種の数を key=value で出す
   sqlstate <サーバーの記録>          理由の番号(5 桁)ごとの件数を code=件数 で出す
   compare <前の週.tsv> <今週.tsv>    消えた表・空になった表の数と、名前順の番号
-  classify <段> <理由の番号の集まり>  分け方(環境/控え/未確認)を出す
   pick <一覧.tsv> <出力.kv> <名前の頭>  週次の名前(頭から最後まで一致)の控えから、日付の新しい 2 つを選ぶ(名前は出力ファイルへだけ)
   restoreerr <命令の失敗の記録>       pg_restore 自身の出力のうち、DB の失敗の付き添い以外の行の数だけを出す
   age <YYYYMMDD> <YYYYMMDD>          2 つの日付の差(日)
@@ -30,7 +29,6 @@ HR_STOP_TYPES = {"TABLE", "TABLE DATA", "SEQUENCE", "SEQUENCE SET", "SEQUENCE OW
 # 外へつながりうる物(接続先・接続の設定・外部表・購読)。1 件でも在れば、戻す前に止める
 EXT_STOP_TYPES = ("SERVER", "USER MAPPING", "FOREIGN TABLE", "SUBSCRIPTION")
 LINE = re.compile(r"^\d+; \d+ \d+ (.+)$")
-ENV_CODES = {"42704", "58P01", "0A000", "53100"}
 
 
 def parse_toc(path):
@@ -131,24 +129,6 @@ def cmd_compare(prev_path, cur_path):
     return 0
 
 
-def cmd_classify(stage, codes):
-    codes = [c for c in codes.split(",") if c]
-    if stage == "toc":
-        print("class=suspect")
-    elif stage == "size":
-        print("class=env")
-    elif stage == "restore":
-        if not codes:
-            print("class=suspect")
-        elif all(c in ENV_CODES for c in codes):
-            print("class=env")
-        else:
-            print("class=suspect")
-    else:
-        print("class=unknown")
-    return 0
-
-
 def cmd_pick(list_path, out_path, prefix):
     """一覧(名前<TAB>大きさ)から、<頭><YYYYMMDD>.dump と頭から最後まで一致する控えだけを選び、日付が新しい 2 つ。
     2 つ無ければ止める。名前は出力ファイルへだけ(画面に出さない)。"""
@@ -222,8 +202,6 @@ def main(argv):
         return cmd_restoreerr(argv[2])
     if cmd == "age" and len(argv) == 4:
         return cmd_age(argv[2], argv[3])
-    if cmd == "classify" and len(argv) == 4:
-        return cmd_classify(argv[2], argv[3])
     return 64
 
 

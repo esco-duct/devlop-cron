@@ -17,7 +17,7 @@
 #     --today は試験だけが使う(日付の基準を決める。本物の起動は付けない)
 # ファイルは消さない作り(GitHub の機械は 1 回ごとに機械ごと捨てられる)。片付けは「自分の作った DB を止め、止まった事を確かめる」だけ。
 #   restore-drill.sh selftest-target --pg-bin DIR --work-base DIR   (接続先が固定である事の試験用)
-# 終了値: 0 合格 / 1 不合格 / 2 始めずに止まった(接続先の守り) / 3 勤怠の表が目次に在って止めた / 5 外へつながりうる物が目次に在って止めた / 64 使い方の誤り
+# 結果は 3 つだけ(合格 / 不合格 / 確認できない)。終了値: 0 合格 / 1 不合格または確認できない / 2 始めずに止まった(接続先の守り) / 3 勤怠の表が目次に在って止めた / 5 外へつながりうる物が目次に在って止めた / 64 使い方の誤り
 set -uo pipefail
 export LC_ALL=C # 使い捨ての DB は文字の並びを C に固定(場所によって言語設定が無い時の起動失敗を避ける)
 
@@ -103,9 +103,9 @@ cleanup() {
   if [ "$PASS_PENDING" = 1 ] && [ "$rc" -eq 0 ]; then
     say "結果: 合格"
     say "言える文: ${PASS_CUR_DATE} の週次の控えは、空の DB へ最後まで戻せた。前の週と比べて、消えた表・空になった表は無い。"
-    say "言えない事: 本番と同じ・全部戻せる・ポータルが動く・勤怠と現場の DB。CHECK と NOT NULL は数えていない。"
+    say "言えない事: 本番と同じ・全部戻せる・ポータルが動く・勤怠と現場の DB。CHECK と NOT NULL は数えていない。表の行が半分に減っても、0 行にならない限り合格になる(行数の減少は見ていない)。"
   elif [ "$was_pass" = 1 ]; then
-    say "不合格: DB が止まった事を確かめられなかったため、合格とは言わない"
+    say "結果: 確認できない(途中で止まった・測れない): DB が止まった事を確かめられなかったため、合格とは言わない"
   fi
   exit "$rc"
 }
@@ -236,19 +236,16 @@ PY
 
 # ---- 判定 ------------------------------------------------------------------
 STAGE_FAIL=""
-CLASS=""
-fail_with() { # fail_with <段> <分け方 env|suspect|unknown|stop> <次にする事>
-  STAGE_FAIL="$1"; CLASS="$2"
-  say "不合格: 止まった段=$1"
+KIND=""
+# 結果は 3 つだけ。合格 / 不合格(戻せなかった・数が合わない) / 確認できない(途中で止まった・測れない)。
+# 原因(環境か控えか)は決めつけない。見つかった理由の番号と件数(上の行)と、次に人が見る所だけを出す。
+fail_with() { # fail_with <段> <ng|unk>
+  STAGE_FAIL="$1"; KIND="$2"
   case "$2" in
-    env) say "分け方: 環境が原因 / 次: 自動処理を直し、検収を通して 1 回だけやり直す" ;;
-    suspect) say "分け方: 控えが原因の疑い / 次: やり直さない。担当へ回し、社長へ報告する" ;;
-    unknown) say "分け方: 原因は未確認 / 次: やり直さない。社長へは「数が合わない。原因は未確認」と伝える(控えのせいと言い切らない)" ;;
-    stop) say "分け方: 止めた(勤怠の表が目次に在る) / 次: やり直さない。担当へ回す" ;;
-    stop2) say "分け方: 止めた(外へつながりうる物が目次に在る) / 次: やり直さない。担当へ回す" ;;
-    gap) say "分け方: 前の週と比べられない(控えの間隔が長い) / 次: やり直さない。週次の取得が抜けていないか担当が確かめる(戻しと数えは最後までできている)" ;;
-    stale) say "分け方: 控えが新しくない / 次: やり直さない。週次の取得が止まっていないか担当が確かめる" ;;
+    ng) say "結果: 不合格(戻せなかった・数が合わない): 止まった段=$1" ;;
+    *) say "結果: 確認できない(途中で止まった・測れない): 止まった段=$1" ;;
   esac
+  say "次: やり直さない。理由の番号と件数(上の行)を担当へ回し、担当が同じ控えを手元で戻して確かめる。原因はここでは決めない"
   FINAL_RC=1
 }
 
@@ -286,7 +283,7 @@ cmd_run() {
   local age; age="$(kv "$WORK/age.kv" days)"
   if [ -z "$age" ] || [ "$age" -lt 0 ] 2>/dev/null || [ "$age" -gt "$MAX_AGE_DAYS" ] 2>/dev/null; then
     say "0 控えの新しさ: 今日から ${age:-読めない} 日前(${MAX_AGE_DAYS} 日以内が条件)→ 新しくない"
-    fail_with "控えの新しさ" stale ""
+    fail_with "控えの新しさ" ng
     return
   fi
   say "0 控えの新しさ: 今日から ${age} 日前(${MAX_AGE_DAYS} 日以内)"
@@ -298,7 +295,7 @@ cmd_run() {
     actual="$(wc -c < "$f" 2>/dev/null | tr -d ' ')"
     if [ "$actual" != "$s" ]; then
       say "1 大きさ(${d}): 合わない"
-      fail_with "大きさ" env ""
+      fail_with "大きさ" ng
       return
     fi
   done
@@ -312,7 +309,7 @@ cmd_run() {
   say "1b 要る空き: 大きい方の控え $(( big / 1048576 )) MB × ${RESTORE_RATIO} + ${FREE_EXTRA_GB} GB = $(awk -v k="$need_kb" 'BEGIN{printf "%.1f", k/1048576}') GB / 今の空き $(awk -v k="${free_kb:-0}" 'BEGIN{printf "%.1f", k/1048576}') GB"
   if [ -z "$free_kb" ] || [ "$free_kb" -lt "$need_kb" ]; then
     say "1b 要る空き: 足りない(または測れない)ため、始めずに止まる"
-    fail_with "空き" env ""
+    fail_with "空き" unk
     return
   fi
 
@@ -322,24 +319,24 @@ cmd_run() {
     f="$cur_file"; [ "$tag" = prev ] && f="$prev_file"
     if ! "$PG_BIN/pg_restore" --list "$f" > "$WORK/toc-$tag.txt" 2>"$LOGD/toc-$tag.err"; then
       say "2 目次(${tag}): 読めない"
-      fail_with "目次" suspect ""
+      fail_with "目次" unk
       return
     fi
     python3 -I "$LIB" toc "$WORK/toc-$tag.txt" > "$WORK/toc-$tag.kv" 2>>"$LOGD/lib.err"
     if [ "$(kv "$WORK/toc-$tag.kv" readable)" != "1" ]; then
       say "2 目次(${tag}): 読めない"
-      fail_with "目次" suspect ""
+      fail_with "目次" unk
       return
     fi
     if [ "$(kv "$WORK/toc-$tag.kv" hr_stop)" != "0" ]; then
       say "2 目次(${tag}): 勤怠の表・中身・連番が $(kv "$WORK/toc-$tag.kv" hr_stop) 件在る(関数など: $(kv "$WORK/toc-$tag.kv" hr_other) 件・数だけ)"
-      fail_with "目次(勤怠の表)" stop ""
+      fail_with "目次(勤怠の表)" ng
       FINAL_RC=3
       return
     fi
     if [ "$(kv "$WORK/toc-$tag.kv" ext_stop)" != "0" ]; then
       say "2 目次(${tag}): 外へつながりうる物(接続先・接続の設定・外部表・購読)が $(kv "$WORK/toc-$tag.kv" ext_stop) 件在る(件数だけ)"
-      fail_with "目次(外へつながる物)" stop2 ""
+      fail_with "目次(外へつながる物)" ng
       FINAL_RC=5
       return
     fi
@@ -347,14 +344,14 @@ cmd_run() {
   done
 
   # 3 DB を起動(機械の中のソケットだけ)
-  if ! start_db; then say "3 DB の起動: 失敗"; fail_with "DB の起動" env ""; return; fi
+  if ! start_db; then say "3 DB の起動: 失敗"; fail_with "DB の起動" unk; return; fi
   assert_target
   # 設定の値は空(= 開いていない)が正しい。空の答えと「聞けなかった」を分けるため、印を付けて受け取る
   local listen lrc=0 lraw
   lraw="$(pgq -At -c "SELECT 'la=' || current_setting('listen_addresses')" 2>/dev/null)" || lrc=$?
   if [ "$lrc" -ne 0 ] || [ "${lraw#la=}" = "$lraw" ]; then
     say "3 DB の起動: 外の口の設定を聞けなかった(測れないので止まる)"
-    fail_with "DB の起動(外の口の確認)" env ""
+    fail_with "DB の起動(外の口の確認)" unk
     return
   fi
   listen="${lraw#la=}"
@@ -363,29 +360,12 @@ cmd_run() {
   avraw="$(pgq -At -c "SELECT 'av=' || current_setting('autovacuum')" 2>/dev/null)" || avrc=$?
   if [ "$avrc" -ne 0 ] || [ "$avraw" != "av=off" ]; then
     say "3 DB の起動: 自動の掃除が切れていない(または聞けなかった)ため止まる"
-    fail_with "DB の起動(自動の掃除)" env ""
+    fail_with "DB の起動(自動の掃除)" unk
     return
-  fi
-  local pmpid tcp="確認できず"
-  pmpid="$(head -1 "$WORK/pgdata/postmaster.pid" 2>/dev/null)"
-  if [ -n "$pmpid" ] && command -v lsof >/dev/null 2>&1; then
-    # lsof は「該当なし」を終了値 1 で返す(正常)。2 以上は道具の失敗 → 測れなかった(0 とは数えない)
-    local lo mrc=0
-    lo="$(lsof -nP -a -p "$pmpid" -iTCP -sTCP:LISTEN 2>/dev/null)" || mrc=$?
-    if [ "$mrc" -le 1 ]; then tcp="$(printf '%s\n' "$lo" | tail -n +2 | grep -c . || true)"; fi
-  elif [ -n "$pmpid" ] && command -v ss >/dev/null 2>&1; then
-    local so mrc2=0
-    so="$(ss -H -ltnp 2>/dev/null)" || mrc2=$?
-    if [ "$mrc2" -eq 0 ]; then tcp="$(printf '%s\n' "$so" | grep -c "pid=${pmpid}," || true)"; fi
   fi
   say "3 DB の起動: 自動の掃除=切(実測)"
-  say "3 DB の起動: 外の口(TCP)= $([ -z "$listen" ] && echo 0 || echo 開いている)(設定)/ ${tcp}(実測)"
-  if [ "$tcp" = "確認できず" ]; then
-    say "3 DB の起動: 外の口を実測できなかった(測れないので止まる)"
-    fail_with "DB の起動(外の口の実測)" env ""
-    return
-  fi
-  if [ -n "$listen" ] || { [ "$tcp" != "確認できず" ] && [ "$tcp" != "0" ]; }; then fail_with "DB の起動(外の口)" env ""; return; fi
+  say "3 DB の起動: 外の口の設定(listen_addresses)=$([ -z "$listen" ] && echo 空 || echo 空でない)(実測)・つなぎ先はソケットだけ"
+  if [ -n "$listen" ]; then say "3 DB の起動: 外の口が空でない(外から届きうる)ため止まる"; fail_with "DB の起動(外の口)" ng; return; fi
 
   # 4 1 つずつ戻して数える
   local pass_all=1
@@ -393,9 +373,9 @@ cmd_run() {
     f="$cur_file"; d="$cur_date"
     [ "$tag" = prev ] && { f="$prev_file"; d="$prev_date"; }
     say "--- ${tag}(${d}) 空き: $(free_gb "$WORK") GB"
-    new_database || { fail_with "DB の作り直し" env ""; return; }
+    new_database || { fail_with "DB の作り直し" unk; return; }
     local before_lines after_lines; before_lines="$(wc -l < "$LOGD/server.log" 2>/dev/null | tr -d ' ')"
-    if ! isnum "$before_lines"; then say "4 戻す(${tag}): サーバーの記録の位置を読めなかった"; fail_with "戻す(${tag})" env ""; return; fi
+    if ! isnum "$before_lines"; then say "4 戻す(${tag}): サーバーの記録の位置を読めなかった"; fail_with "戻す(${tag})" unk; return; fi
     pgr --no-owner --no-acl --dbname=drill "$f" >"$LOGD/restore-$tag.out" 2>"$LOGD/restore-$tag.err"
     local rrc=$?
     # サーバーの記録の切り出し。切り出しの失敗・記録が縮んだ・読めない・解析の失敗は、すべて不合格(正常な空の記録=件数 0 とは分ける)
@@ -410,30 +390,25 @@ cmd_run() {
        || [ "$prc" -ne 0 ] || [ "$(kv "$WORK/ss-$tag.kv" parsed)" != "1" ] || [ "$erc" -ne 0 ] \
        || ! isnum "$errs" || ! isnum "$warns" || ! isnum "$other"; then
       say "4 戻す(${tag}): 失敗の記録を取れない・読めない(確認できないので不合格)"
-      fail_with "戻す(${tag})" env ""
+      fail_with "戻す(${tag})" unk
       return
     fi
     codes="$(grep '^code_' "$WORK/ss-$tag.kv" | sed 's/^code_//' | tr '\n' ' ')"
-    local codelist; codelist="$(grep '^code_' "$WORK/ss-$tag.kv" | sed 's/^code_\([^=]*\)=.*/\1/' | tr '\n' ',')"
     if [ "$rrc" -ne 0 ] || [ "${errs:-0}" -ne 0 ] || [ "${warns:-0}" -ne 0 ] || [ "${other:-0}" -ne 0 ]; then
       say "4 戻す(${tag}): 失敗 命令の終了値=${rrc} / 失敗=${errs:-0} 件 / 警告=${warns:-0} 件 / 命令自身の別の知らせ=${other:-0} 行(文は出さない)"
       if [ -n "$codes" ]; then say "   理由の番号ごとの件数: ${codes}"; else say "   理由の番号ごとの件数: 無し(DB の失敗は 0 件)"; fi
-      local cls
-      cls="$(python3 -I "$LIB" classify restore "$codelist" 2>>"$LOGD/lib.err" | cut -d= -f2)"
-      # 命令自身の別の知らせ(DB の失敗に付き添う以外)が在れば、環境の番号が出ていても控えの疑いへ
-      if [ "${other:-0}" -ne 0 ]; then cls=suspect; fi
-      [ -n "$cls" ] || cls=suspect
-      fail_with "戻す(${tag})" "$cls" ""
+      fail_with "戻す(${tag})" ng
       return
     fi
     say "4 戻す(${tag}): 最後まで・失敗 0・警告 0"
     # 5 4 つの数
-    local k tocv dbv bad=0 ntab=0 nbad=0 nuniq=0 crc=0
+    local k tocv dbv bad=0 unk=0 ntab=0 nbad=0 nuniq=0 crc=0 arc=0
     db_counts > "$WORK/dbc-$tag.kv" 2>>"$LOGD/db.log" || crc=$?
-    if [ "$crc" -ne 0 ]; then bad=1; say "5 数(${tag}): 戻した DB の数を取れなかった(確認できないので不合格)"; fi
+    if [ "$crc" -ne 0 ]; then bad=1; unk=1; say "5 数(${tag}): 戻した DB の数を取れなかった(確認できないので不合格)"; fi
     for k in tables constraints indexes fks; do
       tocv="$(kv "$WORK/toc-$tag.kv" "$k")"; dbv="$(kv "$WORK/dbc-$tag.kv" "$k")"
-      if ! isnum "$tocv" || ! isnum "$dbv" || [ "$tocv" != "$dbv" ]; then bad=1; say "5 数(${tag} ${k}): 目次 ${tocv} / 戻した DB ${dbv:-読めない} → 合わない"; else say "5 数(${tag} ${k}): 目次 ${tocv} = 戻した DB ${dbv}"; fi
+      if ! isnum "$tocv" || ! isnum "$dbv"; then bad=1; unk=1; say "5 数(${tag} ${k}): 目次 ${tocv:-読めない} / 戻した DB ${dbv:-読めない} → 測れない"
+      elif [ "$tocv" != "$dbv" ]; then bad=1; say "5 数(${tag} ${k}): 目次 ${tocv} / 戻した DB ${dbv:-読めない} → 合わない"; else say "5 数(${tag} ${k}): 目次 ${tocv} = 戻した DB ${dbv}"; fi
     done
     # 6 行数(全部の表。数えられない 0)
     # 書き出しの終了値が成功で、かつ、重複の無い表の数が目次の表の数とそろった時だけ使う(途中までのファイルは使わない)
@@ -442,45 +417,54 @@ cmd_run() {
     ntab="$(wc -l < "$WORK/rows-$tag.tsv" 2>/dev/null | tr -d ' ')"
     nuniq="$(cut -f1 "$WORK/rows-$tag.tsv" 2>/dev/null | sort -u | wc -l | tr -d ' ')"
     if [ "$wrc" -ne 0 ] || ! isnum "$ntab" || [ "$ntab" -eq 0 ] || [ "$ntab" != "$nuniq" ] || [ "$ntab" != "$(kv "$WORK/toc-$tag.kv" tables)" ]; then
-      say "6 行数(${tag}): 数えられなかった・途中まで(終了値 ${wrc}・書けた表 ${ntab:-読めない} 件・重複なしの表 ${nuniq:-読めない} 件・目次の表 $(kv "$WORK/toc-$tag.kv" tables) 件)"; bad=1; ntab=0
+      say "6 行数(${tag}): 数えられなかった・途中まで(終了値 ${wrc}・書けた表 ${ntab:-読めない} 件・重複なしの表 ${nuniq:-読めない} 件・目次の表 $(kv "$WORK/toc-$tag.kv" tables) 件)"; bad=1; unk=1; ntab=0
     else
-      nbad=$(awk -F'\t' '$2=="\\N"{c++} END{print c+0}' "$WORK/rows-$tag.tsv")
-      say "6 行数(${tag}): 表 ${ntab} 件を数えた(目次の表の数と同じ・重複なし)・数えられない ${nbad} 件"
-      if [ "${nbad:-0}" -ne 0 ]; then bad=1; fi
+      nbad="$(awk -F'\t' '$2=="\\N"{c++} END{print c+0}' "$WORK/rows-$tag.tsv")" || arc=$?
+      if [ "$arc" -ne 0 ] || ! isnum "$nbad"; then
+        say "6 行数(${tag}): 数えられない表の数を読めなかった(測れない)"; bad=1; unk=1
+      else
+        say "6 行数(${tag}): 表 ${ntab} 件を数えた(目次の表の数と同じ・重複なし)・数えられない ${nbad} 件"
+        if [ "$nbad" -ne 0 ]; then bad=1; unk=1; fi
+      fi
     fi
     if [ "$tag" = cur ]; then
       # 7 新しさ(最新の控えだけ)
-      fresh_counts "$(ref_utc "$cur_date")" > "$WORK/fresh.kv" 2>>"$LOGD/lib.err"
+      local frc=0 refu
+      refu="$(ref_utc "$cur_date")" || frc=$?
+      if [ "$frc" -eq 0 ] && [ -n "$refu" ]; then fresh_counts "$refu" > "$WORK/fresh.kv" 2>>"$LOGD/lib.err" || frc=$?; else frc=1; : > "$WORK/fresh.kv"; fi
       say "7 新しさ: 時刻の列を持つ表 $(kv "$WORK/fresh.kv" with_cols) 件のうち、控えの日の前 7 日以内に動いた表 $(kv "$WORK/fresh.kv" fresh) 件(要 ${FRESH_MIN} 件以上)・数えられない $(kv "$WORK/fresh.kv" err) 件"
-      if ! isnum "$(kv "$WORK/fresh.kv" with_cols)" || ! isnum "$(kv "$WORK/fresh.kv" fresh)" || ! isnum "$(kv "$WORK/fresh.kv" err)" \
-         || [ "$(kv "$WORK/fresh.kv" fresh)" -lt "$FRESH_MIN" ] || [ "$(kv "$WORK/fresh.kv" err)" != "0" ]; then bad=1; fi
+      if [ "$frc" -ne 0 ] || ! isnum "$(kv "$WORK/fresh.kv" with_cols)" || ! isnum "$(kv "$WORK/fresh.kv" fresh)" || ! isnum "$(kv "$WORK/fresh.kv" err)"; then bad=1; unk=1
+      else
+        if [ "$(kv "$WORK/fresh.kv" err)" != "0" ]; then bad=1; unk=1; fi
+        if [ "$(kv "$WORK/fresh.kv" fresh)" -lt "$FRESH_MIN" ]; then bad=1; fi
+      fi
     fi
-    if [ "$bad" -ne 0 ]; then pass_all=0; fail_with "数える(${tag})" unknown ""; return; fi
+    if [ "$bad" -ne 0 ]; then pass_all=0; fail_with "数える(${tag})" "$([ "$unk" -eq 1 ] && echo unk || echo ng)"; return; fi
     # 戻した DB を消す(次を戻す前・空きのため)
     new_database || true
   done
 
   # 8 前の週と比べる
-  local crc2=0 gap
+  local crc2=0 grc=0 gap
   python3 -I "$LIB" compare "$WORK/rows-prev.tsv" "$WORK/rows-cur.tsv" > "$WORK/cmp.kv" 2>>"$LOGD/lib.err" || crc2=$?
   if [ "$crc2" -ne 0 ] || [ "$(kv "$WORK/cmp.kv" parsed)" != "1" ] || ! isnum "$(kv "$WORK/cmp.kv" missing)" || ! isnum "$(kv "$WORK/cmp.kv" emptied)"; then
     say "8 前の週と比べる: 比べられなかった(読めない・解析の失敗。確認できないので不合格)"
-    fail_with "前の週と比べる" env ""
+    fail_with "前の週と比べる" unk
     return
   fi
   # 実際に比べた日付と間隔(週が抜けていたら、「前の週」とは呼ばない)
-  python3 -I "$LIB" age "$prev_date" "$cur_date" > "$WORK/gap.kv" 2>>"$LOGD/lib.err" || true
+  python3 -I "$LIB" age "$prev_date" "$cur_date" > "$WORK/gap.kv" 2>>"$LOGD/lib.err" || grc=$?
   gap="$(kv "$WORK/gap.kv" days)"
   say "8 比べた日付: ${prev_date} と ${cur_date}(間隔 ${gap:-読めない} 日・決まりは ${MAX_GAP_DAYS} 日以内)"
-  if ! isnum "$gap" || [ "$gap" -gt "$MAX_GAP_DAYS" ]; then
+  if [ "$grc" -ne 0 ] || ! isnum "$gap" || [ "$gap" -gt "$MAX_GAP_DAYS" ]; then
     say "8 前の週と比べられない: 間隔が決まりを超える(または測れない)。戻しと数えは最後までできたが、消えた表の確認は前の週に対しては言えない"
-    fail_with "前の週と比べる(間隔)" gap ""
+    fail_with "前の週と比べる(間隔)" unk
     return
   fi
   say "8 前の週と比べる: 前の週に在って今週無い表 $(kv "$WORK/cmp.kv" missing) 件・前の週に行が在り今週 0 行の表 $(kv "$WORK/cmp.kv" emptied) 件"
   [ -n "$(kv "$WORK/cmp.kv" missing_rank)" ] && say "   (名前順の番号: 消えた=$(kv "$WORK/cmp.kv" missing_rank) 空=$(kv "$WORK/cmp.kv" emptied_rank))"
   if [ "$(kv "$WORK/cmp.kv" missing)" != "0" ] || [ "$(kv "$WORK/cmp.kv" emptied)" != "0" ]; then
-    fail_with "前の週と比べる" unknown ""
+    fail_with "前の週と比べる" ng
     return
   fi
   say "空き(終わり): $(free_gb "$WORK") GB"

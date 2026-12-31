@@ -61,13 +61,6 @@ class T(unittest.TestCase):
         rc, kv = run("compare", self.f("p", "a\t3\n"), self.f("c", "a\t\\N\n"))
         self.assertEqual(kv["emptied"], "0")  # 数えられない表を「0 行」とは扱わない(別に不合格にする)
 
-    def test_classify(self):
-        self.assertEqual(run("classify", "restore", "42704,58P01")[1]["class"], "env")
-        self.assertEqual(run("classify", "restore", "42704,23503")[1]["class"], "suspect")
-        self.assertEqual(run("classify", "restore", "XX999")[1]["class"], "suspect")
-        self.assertEqual(run("classify", "restore", "")[1]["class"], "suspect")
-        self.assertEqual(run("classify", "restore", "22P02")[1]["class"], "suspect")
-
     def test_pick(self):
         out = os.path.join(self.d, "o")
         lst = "x-20261220.dump\t10\nx-20261227.dump\t20\nx-20261213.dump\t5\nnote.txt\t1\nother-x-20261230.dump\t9\nx-20261230.dump.bak\t9\n"
