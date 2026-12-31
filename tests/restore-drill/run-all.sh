@@ -86,7 +86,8 @@ gstart
 drill "$SCRIPT" a good-cur.dump good-prev.dump
 chk "a 合格" test "$(rc_of a)" = 0
 chk "a 結果の行" has a "結果: 合格"
-chk "a 外の口 0(設定と実測)" has a "外の口(TCP)= 0(設定)/ 0(実測)"
+chk "a 外の口の設定が空(実測)" has a "外の口の設定(listen_addresses)=空(実測)"
+chk "a 言えない事に、行が半分に減っても合格になる事が入る" has a "行が半分に減っても"
 chk "a DB を止めた事を確かめてから合格を出す" order_ok a "片付け: DB を止めた" "結果: 合格"
 chk "a 4 つの数が合う(2 つ分)" test "$(grep -c '目次 [0-9]* = 戻した DB' "$OUTD/a.txt")" = 8
 chk "a 2 つの日付を出す" has a "最新=20261227 / 1 つ前=20261220"
