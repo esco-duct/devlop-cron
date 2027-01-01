@@ -1,7 +1,7 @@
 /**
  * 営業の朝の知らせ（段0・段5・30日無活動）の起動の中身（Azure Functions 非依存・試験用に分けた）。
  * 呼び先: https://portal.esco-duct.com/api/sales/cron/alerts?kind=... （POST・CRON_SECRET の Bearer）。
- * 起動の登録は src/functions/salesAlerts.js。判定はポータル側の受け口が持ち、ここは呼ぶだけ。
+ * 起動の登録は src/functions-off/salesAlerts.js。判定はポータル側の受け口が持ち、ここは呼ぶだけ。
  * ログ・知らせには、HTTP の状態と件数などの短い値だけを出し、応答の本文は出さない。
  */
 

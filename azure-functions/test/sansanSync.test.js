@@ -283,7 +283,7 @@ test("parseBody は件数・真偽・固定形のトークンだけを返し、�
 // 時刻が GitHub 版と同じ JST（GitHub 版の cron "M H * * *" と Azure 版の "0 M H * * *" が一致）。
 test("schedule は GitHub 版 sansan-sync.yml の cron と同じ時刻・起動時実行なし", () => {
   const yml = fs.readFileSync(path.join(__dirname, "../../.github/workflows/sansan-sync.yml"), "utf8");
-  const js = fs.readFileSync(path.join(__dirname, "../src/functions/sansanSync.js"), "utf8");
+  const js = fs.readFileSync(path.join(__dirname, "../src/functions-off/sansanSync.js"), "utf8");
   const gh = yml.match(/cron:\s*"(\d+) (\d+) \* \* \*"/);
   const az = js.match(/app\.timer\("sansanSync",\s*\{\s*schedule:\s*"0 (\d+) (\d+) \* \* \*"/);
   assert.ok(gh && az, "cron の行が読めない");

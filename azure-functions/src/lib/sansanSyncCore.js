@@ -1,7 +1,7 @@
 /**
  * Sansan 名刺取り込みの起動の中身（Azure Functions 非依存・試験用に分けた）。
  * 呼び先: https://portal.esco-duct.com/api/crm/sansan-sync （GET・CRON_SECRET の Bearer）。
- * 起動の登録は src/functions/sansanSync.js。本体の判定はポータル側（app/api/crm/sansan-sync/route.ts）が持つ。
+ * 起動の登録は src/functions-off/sansanSync.js。本体の判定はポータル側（app/api/crm/sansan-sync/route.ts）が持つ。
  *
  * ログ・通知に出すのは HTTP の状態と件数（.github/workflows/sansan-sync.yml の jq と同じ項目）だけ。
  * 応答の本文・名刺の内容・例外の本文・トークンの値は出さない。
