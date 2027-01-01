@@ -1,4 +1,4 @@
-// 営業の朝の知らせの起動（src/lib/salesAlertsCore.js・src/functions/salesAlerts.js）の試験。外への通信・時計はすべて差し替える。
+// 営業の朝の知らせの起動（src/lib/salesAlertsCore.js・src/functions-off/salesAlerts.js）の試験。外への通信・時計はすべて差し替える。
 // 実行: node --test test/salesAlerts.test.js
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
@@ -159,7 +159,7 @@ test("summarizeBody: 件数・真偽・固定語だけ。入れ物は合計に�
 
 // 時刻: 平日 JST 8:00 = UTC 23:00（曜日 UTC 日〜木）。予備の起動は無い。
 test("schedule は平日 JST 8:00 の 1 本だけ（UTC 23:00・日〜木）・起動時実行なし・予備の関数が無い", () => {
-  const js = fs.readFileSync(path.join(__dirname, "../src/functions/salesAlerts.js"), "utf8");
+  const js = fs.readFileSync(path.join(__dirname, "../src/functions-off/salesAlerts.js"), "utf8");
   const a = js.match(/app\.timer\("salesAlerts",\s*\{\s*schedule:\s*"0 (\d+) (\d+) \* \* ([0-9-]+)",\s*runOnStartup:\s*(\w+)/);
   assert.ok(a, "schedule の行が読めない");
   assert.deepEqual(a.slice(1), ["0", "23", "0-4", "false"]);
@@ -228,28 +228,30 @@ test("200 でも ok が true でない物（HTML・空の {}・ok:false・ok が
 
 test("自動のやり直し（retry）を付けていない（host.json・関数の定義）", () => {
   const host = fs.readFileSync(path.join(__dirname, "../host.json"), "utf8");
-  const js = fs.readFileSync(path.join(__dirname, "../src/functions/salesAlerts.js"), "utf8");
+  const js = fs.readFileSync(path.join(__dirname, "../src/functions-off/salesAlerts.js"), "utf8");
   assert.ok(!/"retry"/.test(host));
   assert.ok(!/retry\s*:/.test(js));
 });
 
 test("関数の登録は、失敗で例外に終わる版（runSalesAlertsOrThrow）を使っている", () => {
-  const js = fs.readFileSync(path.join(__dirname, "../src/functions/salesAlerts.js"), "utf8");
+  const js = fs.readFileSync(path.join(__dirname, "../src/functions-off/salesAlerts.js"), "utf8");
   assert.ok(/return runSalesAlertsOrThrow\(\{/.test(js));
   assert.ok(!/return runSalesAlerts\(\{/.test(js));
 });
-// 同じ予定を GitHub 版に残さない（二重の起動元にしない）。手動の確認用の workflow_dispatch は残す。
-test("GitHub 版 sales-alerts.yml に schedule（cron）は無く、手動起動は残っている", () => {
+// 定期の起動元は GitHub の 1 本だけ(Azure には置いていない)。手動の確認用の workflow_dispatch も残す。
+test("GitHub 版 sales-alerts.yml に schedule(cron)が 1 本在り、手動起動も残っている", () => {
   const yml = fs.readFileSync(path.join(__dirname, "../../.github/workflows/sales-alerts.yml"), "utf8");
-  assert.ok(!/^\s*schedule:/m.test(yml), "schedule が残っている");
-  assert.ok(!/^\s*-?\s*cron:/m.test(yml), "cron が残っている");
+  assert.equal((yml.match(/^\s*-\s*cron:\s*"0 23 \* \* 0-4"/gm) || []).length, 1, "平日 JST 8:00 の cron が 1 本");
+  assert.equal((yml.match(/^\s*-?\s*cron:/gm) || []).length, 1, "cron は 1 本だけ");
+  assert.ok(/^\s*schedule:/m.test(yml));
   assert.ok(/workflow_dispatch:/.test(yml));
+  assert.ok(/default:\s*true/.test(yml), "手動の既定は dry_run=true");
 });
 
 test("予備の起動・GitHub の定期実行が残っていない（src に予備の起動の記述が無い）", () => {
   const base = path.join(__dirname, "..");
   const core = fs.readFileSync(path.join(base, "src/lib/salesAlertsCore.js"), "utf8");
-  const fn = fs.readFileSync(path.join(base, "src/functions/salesAlerts.js"), "utf8");
+  const fn = fs.readFileSync(path.join(base, "src/functions-off/salesAlerts.js"), "utf8");
   for (const t of [core, fn]) assert.ok(!/salesAlertsBackup|8:30 \(backup\)/.test(t));
   assert.ok(!/attempt/.test(core), "attempt（1 本目・予備の区別）が残っている");
 });
