@@ -248,7 +248,7 @@ test("GitHub 版 sales-alerts.yml に schedule(cron)が 1 本在り、手動起�
   assert.ok(/default:\s*true/.test(yml), "手動の既定は dry_run=true");
 });
 
-test("予備の起動・GitHub の定期実行が残っていない（src に予備の起動の記述が無い）", () => {
+test("予備の起動（8:30 の予備・attempt の区別）が src に残っていない", () => {
   const base = path.join(__dirname, "..");
   const core = fs.readFileSync(path.join(base, "src/lib/salesAlertsCore.js"), "utf8");
   const fn = fs.readFileSync(path.join(base, "src/functions-off/salesAlerts.js"), "utf8");

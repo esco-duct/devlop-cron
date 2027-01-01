@@ -71,7 +71,7 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 
 - **今の起動元は GitHub の `sansan-sync.yml` のまま**（社長決定 12/31）。関数のファイルは `src/functions-off/` に置いて登録されない形にしている。置く時は `src/functions/` へ戻す。以下は置いた時の説明。
 
-> 正典: 起動の中身は `src/lib/sansanSyncCore.js`、登録（時刻）は `src/functions-off/sansanSync.js`（登録されない置き場）、試験は `test/sansanSync.test.js`。時刻の正典は GitHub 版の `.github/workflows/sansan-sync.yml` と `src/functions-off/sansanSync.js` の 2 つで、ここには写さない（試験で 2 つの一致を確かめている）。取り込みの判定（窓・upsert・続き）はポータル側 `app/api/crm/sansan-sync/route.ts` が正典。
+> 正典: 起動の中身は `src/lib/sansanSyncCore.js`、登録（時刻）は `src/functions-off/sansanSync.js`（登録されない置き場）、試験は `test/sansanSync.test.js`。今の時刻の正典は GitHub 版の `.github/workflows/sansan-sync.yml`（Azure に置いた時の定義は `src/functions-off/sansanSync.js`）で、ここには写さない（試験で 2 つの一致を確かめている）。取り込みの判定（窓・upsert・続き）はポータル側 `app/api/crm/sansan-sync/route.ts` が正典。
 
 - 目的: GitHub の schedule は最大 5 時間ほど遅れる（12/18〜12/24 実測）。受け口の窓は約 30 時間で、起動の間隔の最大は実測で約 27.3 時間（12/17 6:23 → 12/18 9:41）、余裕は約 2.7 時間しかない。時刻どおりに起動する Azure 版を足す。
 - 呼び先: `https://portal.esco-duct.com/api/crm/sansan-sync` を `GET`・`Authorization: Bearer <CRON_SECRET>`。窓（`since`/`until`）は起動時に 1 回だけ決め、続きの呼び出しにも同じ値を渡す。
@@ -114,9 +114,13 @@ Flex Consumption は zip deploy（One Deploy）のみ:
 
 ```bash
 cd azure-functions
-zip -r ../func-package.zip . -x '*.git*' -x 'local.settings.json' -x 'node_modules/.cache/*'
+# zip の名前は毎回新しくする(同じ zip に足すと、消したはずの関数が残る)
+ZIP=../func-package-$(date +%Y%m%d-%H%M%S).zip
+zip -r "$ZIP" . -x '*.git*' -x 'local.settings.json' -x 'node_modules/.cache/*'
+# 置く前に確かめる: src/functions/ に salesAlerts.js と sansanSync.js が入っていない事(出力が 0 行なら OK)
+unzip -l "$ZIP" | grep -E 'src/functions/(salesAlerts|sansanSync)\.js'
 az functionapp deployment source config-zip \
-  --src ../func-package.zip \
+  --src "$ZIP" \
   --name esco-devlop-cron-jw \
   --resource-group rg-devlop-cron \
   --build-remote true
