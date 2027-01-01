@@ -91,12 +91,40 @@ GitHub Actions 側の schedule 遅延（アカウント側の事象で自力調�
 - **最悪 月 約 59 円**（$0.000026 × 14,260 ≒ $0.37 × 160 円・全回が上限まで使い投稿も 30 秒かかり・無料枠を使い切り済みの場合）。実行回数分は $0.00002 未満で無視できる。**通常は 1 回 60 秒前後で月 約 3,700 GB-s（約 15 円相当・無料枠の内に収まる見込み）**。60 秒は仮定で実測ではない。
 - 営業コーチの最悪分（約 24,800 GB-s/月）と合わせた最悪は 約 39,100 GB-s/月。無料枠 100,000 GB-s の内に**収まる見込みだが未確認**: 既存の 5 分おき 2 関数と 15 分おき 1 関数（月 約 20,160 実行）の GB-s は未計測で、1 回 2 秒なら それだけで約 80,000 GB-s になりうる。無料枠の残りは Azure の使用量画面（メトリクス `OnDemandFunctionExecutionUnits ÷ 1,024,000` = GB-s）で確かめる。
 
+## 営業の朝の知らせ（salesAlerts・2027-01-01 追加）
+
+> 細かい動きの正典は `src/lib/salesAlertsCore.js` と、ポータルの受け口（`app/api/sales/cron/alerts/route.ts`）。時刻の正典は `src/functions/salesAlerts.js`。ここには要点だけを書く。
+
+### 1. 何が動くか
+- 平日（月〜金）の日本時間 8:00 の予定で、1 日 1 回、関数 `salesAlerts` が受け口を呼ぶ（段0・段5・30日無活動の 3 種類）。会社の休みの日は、受け口が止める。
+- 失敗で終わるのは、呼び出しの失敗か、`CRON_SECRET` が無い時。どちらも例外で終わり、Teams へ知らせを出す事を試みる（届く保証はない）。3 種類を流すのは `CRON_SECRET` が在る時だけ。
+- GitHub の `sales-alerts.yml` は手動起動だけ（既定は `dry_run=true`）。定期の起動元は Azure の 1 本だけにする（schedule を足すと二重に動く）。
+
+### 2. 切り替え（GitHub の定期実行 → Azure）
+①〜⑤は、同じ日の朝の回が終わった後から、次の平日 8:00 までの間に行う。
+1. 当日の定期の回が 3 種類とも成功していて、待ち・実行中の回が無い事を、Actions の実行の一覧で見る（会社の休みで飛ばした回は成功に数える）。
+2. App Settings の名前を見る（`CRON_SECRET`・`MONITORING_TEAMS_WEBHOOK_URL`。値は出さない）。
+3. この PR を取り込む（GitHub の予定が止まる）。
+4. 続けて、本流の先頭から zip で配置する（下の「デプロイ」）。
+5. 関数 `salesAlerts` が有効で、次の回が次の平日 8:00（日本時間）である事を見る。
+
+### 3. 間に合わない・止める・戻す
+- Azure の関数 `salesAlerts` を無効にし、動いている回が無い事を見てから、`sales-alerts.yml` の schedule（`cron: "0 23 * * 0-4"`）を戻す。**両方を同時に有効にしない**。
+- 配置の途中なら、完了か中止を確かめてから起動元を戻す。
+- 過ぎた回は、先に、Azure と GitHub の両方の当日の実績を見る。流れていないと確かめた時だけ、その日のうちに手動で流す。一部だけ成功・分からない時は流さない（手動は 3 種類とも流れるため）。
+
+### 4. コードを前の版へ戻す時
+- 前の版の新しい作業場所から、新しい名前の zip を作る（同じ zip に足すと、消したはずの関数が残る）。zip に `salesAlerts.js` が入っていない事を見る。この新しい zip を、下の「デプロイ」の手順の --src に指定して配置し直す。GitHub の予定は 3 の手順で戻す。
+
+### 5. 手動の流し直し
+- GitHub の Actions → `sales-alerts` → Run workflow。先に `dry_run=true` で件数を見て、要る時だけ `dry_run=false`。3 種類とも流れる。`true` の成功は、本番で流れた証拠にはならない。
+
 ## App Settings（値はコードに書かない）
 
 | 名前 | 用途 | 未設定時の挙動 |
 |---|---|---|
 | `MONITORING_TEAMS_WEBHOOK_URL` | Teams「⚙インフラ運用」ch への失敗通知 | 通知をスキップしログのみ（Teamsを汚染しない） |
-| `CRON_SECRET` | `esco-devlop-portal-east` の同名 App Setting と同じ値 | `renewSubscriptions` はリクエスト自体をスキップ |
+| `CRON_SECRET` | `esco-devlop-portal-east` の同名 App Setting と同じ値 | `renewSubscriptions` はリクエスト自体をスキップ。`salesAlerts` は呼び出しをせず、知らせを試みて例外で終わる |
 
 ## デプロイ
 
